@@ -1,0 +1,35 @@
+import { prisma } from "@/lib/db";
+import { createSession } from "@/lib/auth";
+import { hashPassword, verifyPassword } from "@/lib/password";
+import { HttpError, body, handle, ok } from "@/lib/http";
+
+export const POST = handle(async (req: Request) => {
+  const b = await body<{ mode?: string; phone?: string; password?: string; name?: string; role?: string; vehicleModel?: string; vehicleColor?: string; vehiclePlate?: string }>(req);
+  const phone = (b.phone ?? "").replace(/[\s-]/g, "");
+  const password = b.password ?? "";
+  if (!/^\+?\d{10,13}$/.test(phone)) throw new HttpError(400, "Enter a valid phone number, e.g. +919876543210.");
+  if (password.length < 6) throw new HttpError(400, "Password must be at least 6 characters.");
+
+  if (b.mode === "signup") {
+    if (await prisma.user.findUnique({ where: { phone } })) throw new HttpError(409, "An account with this phone number already exists. Please log in.");
+    const name = (b.name ?? "").trim();
+    if (name.length < 2) throw new HttpError(400, "Enter your name.");
+    if (b.role !== "PASSENGER" && b.role !== "DRIVER") throw new HttpError(400, "Choose passenger or driver.");
+    if (b.role === "DRIVER" && !(b.vehiclePlate ?? "").trim()) throw new HttpError(400, "Drivers must enter a vehicle registration number.");
+    const user = await prisma.user.create({
+      data: {
+        phone, name, role: b.role, passwordHash: hashPassword(password),
+        vehicleModel: b.role === "DRIVER" ? b.vehicleModel?.trim() || null : null,
+        vehicleColor: b.role === "DRIVER" ? b.vehicleColor?.trim() || null : null,
+        vehiclePlate: b.role === "DRIVER" ? b.vehiclePlate!.trim().toUpperCase() : null,
+      },
+    });
+    await createSession(user.id);
+    return ok({ id: user.id, role: user.role, name: user.name });
+  }
+
+  const user = await prisma.user.findUnique({ where: { phone } });
+  if (!user || !verifyPassword(password, user.passwordHash)) throw new HttpError(401, "Incorrect phone number or password.");
+  await createSession(user.id);
+  return ok({ id: user.id, role: user.role, name: user.name });
+});

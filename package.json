@@ -1,0 +1,38 @@
+{
+  "name": "smart-ride",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "prisma generate && next build",
+    "start": "next start",
+    "postinstall": "prisma generate",
+    "db:push": "prisma db push",
+    "db:seed": "tsx prisma/seed.ts",
+    "predev": "node scripts/check-env.mjs",
+    "setup": "node scripts/check-env.mjs --setup && prisma db push --accept-data-loss && tsx prisma/seed.ts && tsx scripts/enable-rls.ts",
+    "reset-db": "node scripts/check-env.mjs --setup && prisma db push --force-reset --accept-data-loss && tsx prisma/seed.ts && tsx scripts/enable-rls.ts",
+    "db:rls": "tsx scripts/enable-rls.ts"
+  },
+  "prisma": {
+    "seed": "tsx prisma/seed.ts"
+  },
+  "dependencies": {
+    "@prisma/client": "^5.22.0",
+    "jose": "^5.9.6",
+    "leaflet": "^1.9.4",
+    "next": "14.2.15",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-leaflet": "^4.2.1"
+  },
+  "devDependencies": {
+    "@types/leaflet": "^1.9.12",
+    "@types/node": "^20.14.0",
+    "@types/react": "^18.3.3",
+    "@types/react-dom": "^18.3.0",
+    "prisma": "^5.22.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.5.4"
+  }
+}

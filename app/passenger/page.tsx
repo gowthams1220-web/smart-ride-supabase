@@ -1,0 +1,149 @@
+"use client";
+import dynamic from "next/dynamic";
+import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import TopBar from "@/components/TopBar";
+import FareBreakdown, { FareT } from "@/components/FareBreakdown";
+import { api, inr } from "@/lib/client";
+
+const MapView = dynamic(() => import("@/components/MapView"), { ssr: false });
+
+type Pt = { lat: number; lng: number; address: string };
+type Est = { distanceKm: number; durationMin: number; routes: [number, number][][]; fallback: boolean; fares: Record<string, FareT> };
+type Contact = { id: string; name: string; phone: string };
+type RideRow = { id: string; status: string; pickupAddress: string; dropAddress: string; createdAt: string };
+
+function PlaceField({ label, value, onPick, onActive, active }: { label: string; value?: Pt; onPick: (p: Pt) => void; onActive: () => void; active: boolean }) {
+  const [q, setQ] = useState(""); const [res, setRes] = useState<{ display_name: string; lat: string; lon: string }[]>([]);
+  async function search() {
+    if (q.trim().length < 3) return;
+    try {
+      const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=5&countrycodes=in&q=${encodeURIComponent(q)}`);
+      setRes(await r.json());
+    } catch { setRes([]); }
+  }
+  return (
+    <div>
+      <label>{label}</label>
+      <div className="row" style={{ flexWrap: "nowrap" }}>
+        <input value={q || value?.address || ""} onFocus={onActive} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), search())} placeholder="Search a place or tap the map" aria-label={label} />
+        <button type="button" className="btn secondary" onClick={search}>Search</button>
+      </div>
+      {active && <small>Tap the map to drop a pin for this field.</small>}
+      {res.length > 0 && (
+        <div className="results">
+          {res.map((r, i) => <button key={i} type="button" onClick={() => { onPick({ lat: +r.lat, lng: +r.lon, address: r.display_name }); setQ(""); setRes([]); }}>{r.display_name}</button>)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function Passenger() {
+  const router = useRouter();
+  const [me, setMe] = useState<{ name: string } | null>(null);
+  const [contacts, setContacts] = useState<Contact[]>([]);
+  const [rides, setRides] = useState<RideRow[]>([]);
+  const [pickup, setPickup] = useState<Pt>(); const [drop, setDrop] = useState<Pt>();
+  const [active, setActive] = useState<"pickup" | "drop">("pickup");
+  const [est, setEst] = useState<Est | null>(null); const [vehicle, setVehicle] = useState("MINI");
+  const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
+  const [cn, setCn] = useState(""); const [cp, setCp] = useState("");
+
+  const refresh = useCallback(async () => {
+    try {
+      const m = await api("/api/me"); if (m.user.role !== "PASSENGER") return router.replace("/driver");
+      setMe(m.user); setContacts(m.contacts); setRides(await api("/api/rides"));
+    } catch { router.replace("/"); }
+  }, [router]);
+  useEffect(() => { refresh(); }, [refresh]);
+
+  useEffect(() => {
+    setEst(null);
+    if (!pickup || !drop) return;
+    api("/api/fare/estimate", "POST", { pickup, drop }).then(setEst).catch((e) => setErr(e.message));
+  }, [pickup, drop]);
+
+  async function pin(lat: number, lng: number) {
+    let address = `Pinned location (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+    try { const r = await (await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}`)).json(); if (r.display_name) address = r.display_name; } catch {}
+    const p = { lat, lng, address };
+    if (active === "pickup") { setPickup(p); setActive("drop"); } else setDrop(p);
+  }
+  function useMyLocation() {
+    navigator.geolocation.getCurrentPosition((p) => { setActive("pickup"); pin(p.coords.latitude, p.coords.longitude); }, () => setErr("Location permission denied. Search or tap the map instead."));
+  }
+  async function addContact(e: React.FormEvent) {
+    e.preventDefault(); setErr("");
+    try { await api("/api/contacts", "POST", { name: cn, phone: cp }); setCn(""); setCp(""); refresh(); } catch (e) { setErr((e as Error).message); }
+  }
+  async function book() {
+    setErr(""); setBusy(true);
+    try { const r = await api("/api/rides", "POST", { pickup, drop, vehicleType: vehicle }); router.push(`/ride/${r.id}`); }
+    catch (e) { setErr((e as Error).message); setBusy(false); }
+  }
+
+  const liveRide = rides.find((r) => ["REQUESTED", "ACCEPTED", "ARRIVED", "STARTED"].includes(r.status));
+  const mapMarkers = [pickup && { pos: [pickup.lat, pickup.lng] as [number, number], color: "#0B7A75", label: "Pickup" }, drop && { pos: [drop.lat, drop.lng] as [number, number], color: "#C8102E", label: "Drop" }].filter(Boolean) as { pos: [number, number]; color: string; label: string }[];
+
+  return (
+    <>
+      <TopBar name={me?.name} home="/passenger" />
+      <main className="page">
+        {liveRide && <div className="banner amber">You have a ride in progress. <Link href={`/ride/${liveRide.id}`}>Open it</Link></div>}
+        <div className="cols">
+          <section>
+            <div className="card">
+              <h2>Where to?</h2>
+              <PlaceField label="Pickup" value={pickup} onPick={(p) => { setPickup(p); setActive("drop"); }} onActive={() => setActive("pickup")} active={active === "pickup"} />
+              <button type="button" className="btn secondary" style={{ marginTop: ".4rem" }} onClick={useMyLocation}>Use my location</button>
+              <PlaceField label="Drop" value={drop} onPick={setDrop} onActive={() => setActive("drop")} active={active === "drop"} />
+            </div>
+            <div className="map"><MapView height={300} onPick={pin} markers={mapMarkers} routes={est ? est.routes.map((c, i) => ({ coords: c, color: i === 0 ? "#2457D6" : "#8FA3D9", dashed: i > 0 })) : []} fitKey={`${pickup?.lat}${drop?.lat}${est ? 1 : 0}`} /></div>
+          </section>
+          <section>
+            {est ? (
+              <div className="card">
+                <h2>Choose a ride</h2>
+                <p className="muted">{est.distanceKm} km, about {est.durationMin} min{est.fallback ? " (routing service unavailable, straight-line estimate)" : ""}</p>
+                {Object.entries(est.fares).map(([k, f]) => (
+                  <button key={k} className="vehicle" aria-pressed={vehicle === k} onClick={() => setVehicle(k)}>
+                    <span><strong>{k[0] + k.slice(1).toLowerCase()}</strong></span><strong>{inr(f.total)}</strong>
+                  </button>
+                ))}
+                <h2 style={{ marginTop: "1rem" }}>How this fare is calculated</h2>
+                <FareBreakdown fare={est.fares[vehicle]} />
+                <small>The final fare uses the distance actually driven and any waiting time. You will see both side by side after the ride.</small>
+                {err && <p className="err" role="alert">{err}</p>}
+                <button className="btn" style={{ marginTop: ".8rem" }} disabled={busy || !!liveRide} onClick={book}>Book {vehicle[0] + vehicle.slice(1).toLowerCase()}</button>
+                {contacts.length === 0 && <p className="err">Add a trusted contact below before booking.</p>}
+              </div>
+            ) : <div className="card"><p className="muted">Choose pickup and drop to see an itemised fare before you book.</p>{err && <p className="err">{err}</p>}</div>}
+
+            <div className="card warn">
+              <h2>Trusted contacts ({contacts.length}/5)</h2>
+              <p className="muted">They get your live trip link, SOS alerts, and can ask for police or an ambulance.</p>
+              <ul className="list">{contacts.map((c) => (
+                <li key={c.id} className="row split"><span>{c.name}<small>{c.phone}</small></span>
+                  <button className="btn secondary" onClick={async () => { await api(`/api/contacts?id=${c.id}`, "DELETE"); refresh(); }}>Remove</button></li>
+              ))}</ul>
+              <form onSubmit={addContact}>
+                <label htmlFor="cn">Name</label><input id="cn" value={cn} onChange={(e) => setCn(e.target.value)} required />
+                <label htmlFor="cp">Phone</label><input id="cp" inputMode="tel" placeholder="+919876543210" value={cp} onChange={(e) => setCp(e.target.value)} required />
+                <button className="btn" style={{ marginTop: ".6rem" }}>Add contact</button>
+              </form>
+            </div>
+
+            <div className="card">
+              <h2>Your rides</h2>
+              {rides.length === 0 ? <p className="muted">No rides yet.</p> : (
+                <ul className="list">{rides.map((r) => <li key={r.id}><Link href={`/ride/${r.id}`}>{r.pickupAddress.split(",")[0]} to {r.dropAddress.split(",")[0]}</Link> <span className="chip">{r.status}</span></li>)}</ul>
+              )}
+            </div>
+          </section>
+        </div>
+      </main>
+    </>
+  );
+}

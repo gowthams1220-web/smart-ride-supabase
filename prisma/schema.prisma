@@ -1,0 +1,164 @@
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "rhel-openssl-3.0.x"]
+}
+
+datasource db {
+  provider  = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String           @id @default(cuid())
+  phone        String           @unique
+  name         String
+  passwordHash String           @default("")
+  role         String // PASSENGER | DRIVER
+  vehicleModel String?
+  vehicleColor String?
+  vehiclePlate String?
+  createdAt    DateTime         @default(now())
+  contacts     TrustedContact[]
+  passengerRides Ride[]         @relation("Passenger")
+  driverRides    Ride[]         @relation("Driver")
+}
+
+model TrustedContact {
+  id     String      @id @default(cuid())
+  userId String
+  name   String
+  phone  String
+  user   User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  links  ShareLink[]
+  alerts Alert[]
+
+  @@index([userId])
+}
+
+model Ride {
+  id              String    @id @default(cuid())
+  passengerId     String
+  driverId        String?
+  status          String    @default("REQUESTED") // REQUESTED|ACCEPTED|ARRIVED|STARTED|COMPLETED|CANCELLED
+  vehicleType     String
+  pickupLat       Float
+  pickupLng       Float
+  pickupAddress   String
+  dropLat         Float
+  dropLng         Float
+  dropAddress     String
+  routeJson       Json // planned route: [[lat,lng],...]
+  altRoutesJson   Json // alternative / accepted re-routes: [[[lat,lng],...],...]
+  estimateJson    Json // immutable fare snapshot at booking
+  finalJson       Json?
+  estDistanceM    Float
+  estDurationS    Float
+  actualDistanceM Float?
+  waitingSeconds  Int       @default(0)
+  startOtp        String? // 4-digit code the passenger tells the driver to start the trip
+  otpAttempts     Int       @default(0)
+
+  // deviation state machine
+  deviationState  String    @default("ON_ROUTE") // ON_ROUTE|SUSPECTED|PASSENGER_PROMPTED|CONTACTS_ALERTED
+  devSince        DateTime?
+  devStartDestM   Float?
+  devScore        Float?
+  candidateJson   Json?
+  promptedAt      DateTime?
+  contactsAlertedAt DateTime?
+  snoozeUntil     DateTime?
+
+  // SOS state machine
+  sosState        String    @default("NONE") // NONE|ACTIVE|ESCALATED_POLICE|ESCALATED_AMBULANCE|CANCELLED
+  sosReason       String?
+  sosStartedAt    DateTime?
+  sosCancelledAt  DateTime?
+
+  createdAt       DateTime  @default(now())
+  acceptedAt      DateTime?
+  arrivedAt       DateTime?
+  startedAt       DateTime?
+  completedAt     DateTime?
+
+  passenger User  @relation("Passenger", fields: [passengerId], references: [id])
+  driver    User? @relation("Driver", fields: [driverId], references: [id])
+  links     ShareLink[]
+  pings     LocationPing[]
+  alerts    Alert[]
+  escalations Escalation[]
+  audits    AuditLog[]
+
+  @@index([passengerId])
+  @@index([driverId])
+  @@index([status])
+}
+
+model ShareLink {
+  id           String         @id @default(cuid())
+  token        String         @unique
+  rideId       String
+  contactId    String
+  expiresAt    DateTime
+  lastViewedAt DateTime?
+  ride         Ride           @relation(fields: [rideId], references: [id], onDelete: Cascade)
+  contact      TrustedContact @relation(fields: [contactId], references: [id], onDelete: Cascade)
+
+  @@index([rideId])
+}
+
+model LocationPing {
+  id       Int      @id @default(autoincrement())
+  rideId   String
+  source   String // DRIVER | PASSENGER
+  lat      Float
+  lng      Float
+  accuracy Float?
+  speed    Float?
+  at       DateTime @default(now())
+  ride     Ride     @relation(fields: [rideId], references: [id], onDelete: Cascade)
+
+  @@index([rideId, source, at])
+}
+
+model Alert {
+  id        String          @id @default(cuid())
+  rideId    String
+  contactId String?
+  type      String // SHARE|SOS|SOS_CANCELLED|DEVIATION|DEVIATION_CLEARED|ESCALATION
+  channel   String // WEB_LINK|SMS_GATEWAY
+  status    String // LINK_LIVE|SENT|FAILED|NOT_CONFIGURED
+  detail    String?
+  createdAt DateTime        @default(now())
+  ride      Ride            @relation(fields: [rideId], references: [id], onDelete: Cascade)
+  contact   TrustedContact? @relation(fields: [contactId], references: [id], onDelete: SetNull)
+
+  @@index([rideId])
+}
+
+model Escalation {
+  id          String   @id @default(cuid())
+  rideId      String
+  service     String // POLICE | AMBULANCE
+  requestedBy String
+  provider    String
+  status      String // FORWARDED | SIMULATED | MANUAL_REQUIRED | FAILED
+  reference   String?
+  message     String
+  payload     Json
+  createdAt   DateTime @default(now())
+  ride        Ride     @relation(fields: [rideId], references: [id], onDelete: Cascade)
+
+  @@index([rideId])
+}
+
+model AuditLog {
+  id        Int      @id @default(autoincrement())
+  rideId    String
+  actor     String
+  action    String
+  meta      Json?
+  createdAt DateTime @default(now())
+  ride      Ride     @relation(fields: [rideId], references: [id], onDelete: Cascade)
+
+  @@index([rideId])
+}

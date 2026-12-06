@@ -1,0 +1,81 @@
+import { prisma } from "./db";
+import { audit } from "./audit";
+import { HttpError } from "./http";
+import { alertContacts, ensureLinks, latestLocation } from "./notify";
+import { EmergencyPayload, Service, dispatchEmergency, reverseGeocode } from "./dispatch";
+
+const ACTIVE = ["ACTIVE", "ESCALATED_POLICE", "ESCALATED_AMBULANCE"];
+
+export async function startSos(rideId: string, passengerId: string, reason: "MANUAL" | "DEVIATION_HELP") {
+  const ride = await prisma.ride.findUnique({ where: { id: rideId } });
+  if (!ride) throw new HttpError(404, "Ride not found.");
+  if (ride.passengerId !== passengerId) throw new HttpError(403, "Only the passenger can start SOS.");
+  if (["REQUESTED", "COMPLETED", "CANCELLED"].includes(ride.status) && ride.status !== "COMPLETED") throw new HttpError(409, "SOS is available once a driver has accepted the ride.");
+  if (ACTIVE.includes(ride.sosState)) return { already: true }; // idempotent: no duplicate alerts
+  const r = await prisma.ride.updateMany({ where: { id: rideId, sosState: { in: ["NONE", "CANCELLED"] } }, data: { sosState: "ACTIVE", sosReason: reason, sosStartedAt: new Date(), sosCancelledAt: null } });
+  if (!r.count) return { already: true };
+  await ensureLinks(rideId, 12);
+  await audit(rideId, "PASSENGER", "SOS_STARTED", { reason });
+  await alertContacts(rideId, "SOS");
+  return { already: false };
+}
+
+/** Only the passenger can cancel. Enforced here on the server, never by UI alone. */
+export async function cancelSos(rideId: string, userId: string) {
+  const ride = await prisma.ride.findUnique({ where: { id: rideId }, include: { escalations: true } });
+  if (!ride) throw new HttpError(404, "Ride not found.");
+  if (ride.passengerId !== userId) throw new HttpError(403, "Only the passenger can cancel SOS.");
+  if (!ACTIVE.includes(ride.sosState)) throw new HttpError(409, "No active SOS to cancel.");
+  await prisma.ride.update({ where: { id: rideId }, data: { sosState: "CANCELLED", sosCancelledAt: new Date() } });
+  await audit(rideId, "PASSENGER", "SOS_CANCELLED", { hadEscalations: ride.escalations.length });
+  await alertContacts(rideId, "SOS_CANCELLED");
+}
+
+export async function respondDeviation(rideId: string, userId: string, answer: "OK" | "HELP") {
+  const ride = await prisma.ride.findUnique({ where: { id: rideId } });
+  if (!ride) throw new HttpError(404, "Ride not found.");
+  if (ride.passengerId !== userId) throw new HttpError(403, "Only the passenger can answer the safety check.");
+  if (answer === "HELP") { await audit(rideId, "PASSENGER", "DEVIATION_HELP_REQUESTED"); return startSos(rideId, userId, "DEVIATION_HELP"); }
+  const wasAlerted = ride.deviationState === "CONTACTS_ALERTED";
+  await prisma.ride.update({
+    where: { id: rideId },
+    data: { deviationState: "ON_ROUTE", devSince: null, devStartDestM: null, promptedAt: null, devScore: null, snoozeUntil: new Date(Date.now() + 5 * 60_000) },
+  });
+  await audit(rideId, "PASSENGER", "DEVIATION_CONFIRMED_SAFE", { contactsHadBeenAlerted: wasAlerted });
+  if (wasAlerted) await alertContacts(rideId, "DEVIATION_CLEARED");
+  return { already: false };
+}
+
+export async function escalate(token: string, service: Service) {
+  if (service !== "POLICE" && service !== "AMBULANCE") throw new HttpError(400, "Choose Police or Ambulance.");
+  const link = await prisma.shareLink.findUnique({ where: { token }, include: { contact: true } });
+  if (!link || link.expiresAt < new Date()) throw new HttpError(410, "This tracking link has expired.");
+  const ride = await prisma.ride.findUnique({ where: { id: link.rideId }, include: { passenger: true, driver: true } });
+  if (!ride) throw new HttpError(404, "Ride not found.");
+  const emergency = ACTIVE.includes(ride.sosState) || ride.deviationState === "CONTACTS_ALERTED";
+  if (!emergency) throw new HttpError(409, "Escalation is only available during an active SOS or unconfirmed route deviation.");
+
+  const recent = await prisma.escalation.findFirst({ where: { rideId: ride.id, service, createdAt: { gte: new Date(Date.now() - 60_000) } } });
+  if (recent) throw new HttpError(429, `A ${service.toLowerCase()} request was already sent in the last minute.`);
+
+  const loc = await latestLocation(ride.id);
+  const geo = loc ? await reverseGeocode([loc.lat, loc.lng]) : null;
+  const trail = await prisma.locationPing.findMany({ where: { rideId: ride.id }, orderBy: { at: "desc" }, take: 20, select: { lat: true, lng: true, at: true } });
+  const now = new Date();
+  const payload: EmergencyPayload = {
+    service, rideId: ride.id, timestamp: now.toISOString(),
+    passenger: { name: ride.passenger.name, phone: ride.passenger.phone },
+    driver: { name: ride.driver?.name ?? "Unknown", phone: ride.driver?.phone ?? "Unknown" },
+    vehicle: { plate: ride.driver?.vehiclePlate ?? "Unknown", model: ride.driver?.vehicleModel ?? null, color: ride.driver?.vehicleColor ?? null },
+    location: loc ? { lat: loc.lat, lng: loc.lng, accuracy: loc.accuracy, timestamp: loc.at.toISOString(), ...(geo ?? {}) } : null,
+    trail: trail.map((t) => ({ lat: t.lat, lng: t.lng, at: t.at.toISOString() })),
+    requestedBy: { name: link.contact.name, phone: link.contact.phone },
+  };
+  const result = await dispatchEmergency(payload);
+  await prisma.escalation.create({
+    data: { rideId: ride.id, service, requestedBy: link.contact.name, provider: result.provider, status: result.status, reference: result.reference, message: result.message, payload: payload as never },
+  });
+  await prisma.ride.update({ where: { id: ride.id }, data: { sosState: service === "POLICE" ? "ESCALATED_POLICE" : "ESCALATED_AMBULANCE", sosStartedAt: ride.sosStartedAt ?? now, sosReason: ride.sosReason ?? "CONTACT_ESCALATION" } });
+  await audit(ride.id, `CONTACT:${link.contact.name}`, `ESCALATED_${service}`, { provider: result.provider, status: result.status });
+  return { ...result, service, payloadPreview: { location: payload.location } };
+}
