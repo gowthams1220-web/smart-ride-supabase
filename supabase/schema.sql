@@ -4,7 +4,8 @@
 
 CREATE TABLE "User" (
   "id" TEXT NOT NULL,
-  "phone" TEXT NOT NULL,
+  "email" TEXT NOT NULL,
+  "phone" TEXT,
   "name" TEXT NOT NULL,
   "passwordHash" TEXT NOT NULL DEFAULT '',
   "role" TEXT NOT NULL,
@@ -133,7 +134,7 @@ CREATE TABLE "AuditLog" (
   CONSTRAINT "AuditLog_rideId_fkey" FOREIGN KEY ("rideId") REFERENCES "Ride"("id") ON DELETE CASCADE ON UPDATE CASCADE
 );
 
-CREATE UNIQUE INDEX "User_phone_key" ON "User"("phone");
+CREATE UNIQUE INDEX "User_email_key" ON "User"("email");
 CREATE INDEX "TrustedContact_userId_idx" ON "TrustedContact"("userId");
 CREATE INDEX "Ride_passengerId_idx" ON "Ride"("passengerId");
 CREATE INDEX "Ride_driverId_idx" ON "Ride"("driverId");

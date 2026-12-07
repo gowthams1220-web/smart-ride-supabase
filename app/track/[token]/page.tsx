@@ -1,5 +1,6 @@
 "use client";
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { useState } from "react";
 import HoldButton from "@/components/HoldButton";
 import { ago, api, usePoll } from "@/lib/client";
@@ -8,7 +9,7 @@ const MapView = dynamic(() => import("@/components/MapView"), { ssr: false });
 type Esc = { service: string; status: string; provider: string; message: string; at: string; reference?: string | null };
 type T = {
   contactName: string;
-  ride: { id: string; status: string; sosState: string; deviationState: string; passenger: { name: string; phone: string }; driver: { name: string; phone: string; vehicleModel: string | null; vehicleColor: string | null; vehiclePlate: string | null } | null; pickup: string; drop: string; route: [number, number][] };
+  ride: { id: string; status: string; sosState: string; deviationState: string; passenger: { name: string; phone: string | null }; driver: { name: string; phone: string | null; vehicleModel: string | null; vehicleColor: string | null; vehiclePlate: string | null } | null; pickup: string; drop: string; route: [number, number][] };
   location: { lat: number; lng: number; accuracy: number | null; at: string } | null;
   trail: { lat: number; lng: number }[]; canEscalate: boolean; escalations: Esc[];
 };
@@ -31,7 +32,7 @@ export default function Track({ params }: { params: { token: string } }) {
   async function confirm() {
     if (!pending) return;
     setBusy(true); setErr("");
-    try { setResult({ ...(await api(`/api/track/${params.token}/escalate`, "POST", { service: pending, confirmed: true })) }); setPending(null); setChoose(false); reload(); }
+    try { setResult(await api<Result>(`/api/track/${params.token}/escalate`, "POST", { service: pending, confirmed: true })); setPending(null); setChoose(false); reload(); }
     catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   }
 
@@ -41,9 +42,17 @@ export default function Track({ params }: { params: { token: string } }) {
     : ["COMPLETED", "CANCELLED"].includes(ride.status) ? { c: "", t: "This trip has ended." } : { c: "green", t: `${ride.passenger.name} is on a trip. No alerts.` };
 
   return (
-    <main className="page" style={{ maxWidth: 760 }}>
-      <p className="muted" style={{ margin: 0 }}>Smart Ride tracking for {data.contactName}</p>
-      <h1>{ride.passenger.name}&apos;s trip</h1>
+    <>
+      <header className="top">
+        <Link href="/" className="brand">Smart Ride</Link>
+        <Link href="/" className="link">Leave tracking page</Link>
+      </header>
+      <main className="page" style={{ maxWidth: 760 }}>
+        <div className="row split" style={{ marginBottom: ".6rem" }}>
+          <p className="muted" style={{ margin: 0 }}>Smart Ride tracking for {data.contactName}</p>
+          <Link href="/" className="btn secondary">Back to Smart Ride</Link>
+        </div>
+        <h1>{ride.passenger.name}&apos;s trip</h1>
       <div className={`banner ${banner.c}`} role="status">{banner.t}</div>
 
       <div className="map">
@@ -60,8 +69,8 @@ export default function Track({ params }: { params: { token: string } }) {
       <div className="card">
         <h2>Ride details</h2>
         <table className="tbl"><tbody>
-          <tr><th>Passenger</th><td>{ride.passenger.name} <a href={`tel:${ride.passenger.phone}`}>{ride.passenger.phone}</a></td></tr>
-          <tr><th>Driver</th><td>{ride.driver ? <>{ride.driver.name} <a href={`tel:${ride.driver.phone}`}>{ride.driver.phone}</a></> : "Not assigned"}</td></tr>
+          <tr><th>Passenger</th><td>{ride.passenger.name} {ride.passenger.phone && <a href={`tel:${ride.passenger.phone}`}>{ride.passenger.phone}</a>}</td></tr>
+          <tr><th>Driver</th><td>{ride.driver ? <>{ride.driver.name} {ride.driver.phone && <a href={`tel:${ride.driver.phone}`}>{ride.driver.phone}</a>}</> : "Not assigned"}</td></tr>
           <tr><th>Vehicle</th><td>{ride.driver ? `${ride.driver.vehicleColor ?? ""} ${ride.driver.vehicleModel ?? ""} ${ride.driver.vehiclePlate ?? ""}` : "-"}</td></tr>
           <tr><th>Route</th><td>{ride.pickup}<br />to {ride.drop}</td></tr>
           <tr><th>Ride ID</th><td>{ride.id}</td></tr>
@@ -105,5 +114,6 @@ export default function Track({ params }: { params: { token: string } }) {
         </div>
       )}
     </main>
+    </>
   );
 }

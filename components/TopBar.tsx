@@ -9,6 +9,7 @@ export default function TopBar({ name, home }: { name?: string; home: string }) 
     <header className="top">
       <Link href={home} className="brand">Smart Ride</Link>
       <span className="who">{name}</span>
+      <Link href={home} className="link">Dashboard</Link>
       {name && <button className="link" onClick={async () => { await api("/api/auth/logout", "POST"); router.push("/"); }}>Log out</button>}
     </header>
   );

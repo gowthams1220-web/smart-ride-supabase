@@ -18,11 +18,11 @@ Next.js 14 (TypeScript) · Prisma + Postgres · Leaflet/OpenStreetMap · OSRM ro
 4. Open http://localhost:3000. Check the setup any time at http://localhost:3000/api/health
 
 ### Demo accounts (password `smartride123`, only if you ran `demo-data.sql`)
-| Role | Phone |
+| Role | Email |
 |---|---|
-| Passenger (has 2 trusted contacts) | `+919000000010` |
-| Driver | `+919000000001` |
-| Driver | `+919000000002` |
+| Passenger (has 2 trusted contacts) | `passenger@smartride.demo` |
+| Driver | `driver1@smartride.demo` |
+| Driver | `driver2@smartride.demo` |
 
 You can also create your own account with **Sign up**.
 
@@ -74,6 +74,6 @@ See `DEPLOY.md` (Supabase, GitHub, Vercel).
 - **Web app limits:** browsers stop sending location when the tab is closed or the phone is locked. Keep the ride page open (it requests a screen wake lock). A website cannot send SMS silently: the SMS fallback opens the SMS app with the message filled in, and the user presses send.
 - **Tracking links** are texted to contacts only if you configure Twilio. Otherwise use *Open contact view* or *Copy link* on the passenger ride page.
 - Real-time uses 3-second polling (works on Vercel with no extra service).
-- Login is phone + password with no phone verification or password reset yet. The trip OTP is real and enforced by the server (5 wrong tries lock it).
+- Login is email + password with no email verification or password reset yet. The trip OTP is real and enforced by the server (5 wrong tries lock it).
 - Tolls use a demo formula. The public OSRM and Nominatim servers are for light use only.
 - Not security-audited. Add rate limiting and proper consent text before real use.

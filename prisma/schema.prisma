@@ -10,7 +10,8 @@ datasource db {
 
 model User {
   id           String           @id @default(cuid())
-  phone        String           @unique
+  email        String           @unique
+  phone        String?
   name         String
   passwordHash String           @default("")
   role         String // PASSENGER | DRIVER

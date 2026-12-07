@@ -64,7 +64,7 @@ export async function escalate(token: string, service: Service) {
   const now = new Date();
   const payload: EmergencyPayload = {
     service, rideId: ride.id, timestamp: now.toISOString(),
-    passenger: { name: ride.passenger.name, phone: ride.passenger.phone },
+    passenger: { name: ride.passenger.name, phone: ride.passenger.phone ?? "Not provided" },
     driver: { name: ride.driver?.name ?? "Unknown", phone: ride.driver?.phone ?? "Unknown" },
     vehicle: { plate: ride.driver?.vehiclePlate ?? "Unknown", model: ride.driver?.vehicleModel ?? null, color: ride.driver?.vehicleColor ?? null },
     location: loc ? { lat: loc.lat, lng: loc.lng, accuracy: loc.accuracy, timestamp: loc.at.toISOString(), ...(geo ?? {}) } : null,

@@ -6,7 +6,7 @@ import { api } from "@/lib/client";
 export default function Home() {
   const router = useRouter();
   const [mode, setMode] = useState<"login" | "signup">("login");
-  const [f, setF] = useState({ phone: "", password: "", name: "", role: "PASSENGER", vehicleModel: "", vehicleColor: "", vehiclePlate: "" });
+  const [f, setF] = useState({ email: "", password: "", name: "", role: "PASSENGER", vehicleModel: "", vehicleColor: "", vehiclePlate: "" });
   const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
   const set = (k: string, v: string) => setF((s) => ({ ...s, [k]: v }));
 
@@ -15,7 +15,7 @@ export default function Home() {
   async function submit(e: React.FormEvent) {
     e.preventDefault(); setErr(""); setBusy(true);
     try {
-      const u = await api("/api/auth/login", "POST", mode === "signup" ? { ...f, mode } : { mode, phone: f.phone, password: f.password });
+      const u = await api("/api/auth/login", "POST", mode === "signup" ? { ...f, mode } : { mode, email: f.email, password: f.password });
       router.push(u.role === "DRIVER" ? "/driver" : "/passenger");
     } catch (e) {
       setErr((e as Error).message);
@@ -28,8 +28,8 @@ export default function Home() {
       <p className="muted">Smart Ride shows every fare charge, shares your trip with people you trust, and watches your route.</p>
       <form className="card" onSubmit={submit}>
         <h2>{mode === "login" ? "Log in" : "Create your account"}</h2>
-        <label htmlFor="phone">Phone number</label>
-        <input id="phone" inputMode="tel" placeholder="+919876543210" value={f.phone} onChange={(e) => set("phone", e.target.value)} required />
+        <label htmlFor="email">Email</label>
+        <input id="email" type="email" autoComplete="email" placeholder="you@example.com" value={f.email} onChange={(e) => set("email", e.target.value)} required />
         <label htmlFor="password">Password</label>
         <input id="password" type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} minLength={6} value={f.password} onChange={(e) => set("password", e.target.value)} required />
         {mode === "signup" && (<>

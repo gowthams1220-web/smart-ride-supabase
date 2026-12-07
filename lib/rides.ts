@@ -9,7 +9,7 @@ import { LatLng, haversine } from "./geo";
 /** Time-based transitions. Called on every poll so no background worker is needed on serverless. */
 export async function tick(rideId: string) {
   const ride = await prisma.ride.findUnique({ where: { id: rideId } });
-  if (!ride) return;
+  if (!ride || ride.status !== "STARTED") return;
   if (ride.deviationState === "PASSENGER_PROMPTED" && ride.promptedAt && Date.now() - ride.promptedAt.getTime() > PROMPT_TIMEOUT_S() * 1000) {
     const r = await prisma.ride.updateMany({ where: { id: rideId, deviationState: "PASSENGER_PROMPTED" }, data: { deviationState: "CONTACTS_ALERTED", contactsAlertedAt: new Date() } });
     if (r.count) { // atomic guard: only one poller sends the alert
@@ -20,10 +20,10 @@ export async function tick(rideId: string) {
 }
 
 const NEXT: Record<string, { to: string; by: "DRIVER" | "PASSENGER" }[]> = {
+  REQUESTED: [{ to: "CANCELLED", by: "PASSENGER" }],
   ACCEPTED: [{ to: "ARRIVED", by: "DRIVER" }, { to: "CANCELLED", by: "PASSENGER" }, { to: "CANCELLED", by: "DRIVER" }],
   ARRIVED: [{ to: "STARTED", by: "DRIVER" }, { to: "CANCELLED", by: "PASSENGER" }, { to: "CANCELLED", by: "DRIVER" }],
-  STARTED: [{ to: "COMPLETED", by: "DRIVER" }],
-  REQUESTED: [{ to: "CANCELLED", by: "PASSENGER" }],
+  STARTED: [{ to: "COMPLETED", by: "DRIVER" }, { to: "CANCELLED", by: "PASSENGER" }, { to: "CANCELLED", by: "DRIVER" }],
 };
 
 export async function transition(rideId: string, to: string, actor: { id: string; role: "PASSENGER" | "DRIVER"; name: string }, otp?: string) {
@@ -58,6 +58,14 @@ export async function transition(rideId: string, to: string, actor: { id: string
     const tolls = est.lines.find((l) => l.key === "tolls")?.amount ?? 0;
     const final = computeFare({ vehicle: ride.vehicleType as VehicleType, distanceKm: distanceM / 1000, waitingSeconds: ride.waitingSeconds, tollsInr: tolls, at: ride.startedAt ?? now, kind: "FINAL" });
     data.finalJson = { ...final, differences: explainDifference(est, final) };
+  }
+  if (to === "CANCELLED") {
+    data.completedAt = now;
+    if (ride.deviationState === "SUSPECTED" || ride.deviationState === "PASSENGER_PROMPTED") {
+      data.deviationState = "ON_ROUTE";
+      data.devSince = null;
+      data.promptedAt = null;
+    }
   }
   await prisma.ride.update({ where: { id: rideId }, data: data as never });
   await audit(rideId, `${actor.role}:${actor.name}`, `STATUS_${to}`);

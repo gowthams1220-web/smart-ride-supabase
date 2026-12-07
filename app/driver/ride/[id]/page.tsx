@@ -8,7 +8,7 @@ import { detourDirection, distToPolyline, haversine, moveMeters, moveToward, Lat
 
 const MapView = dynamic(() => import("@/components/MapView"), { ssr: false });
 type V = {
-  ride: { id: string; status: string; deviationState: string; devScore: number | null; sosState: string; pickupLat: number; pickupLng: number; dropLat: number; dropLng: number; routeJson: LatLng[]; altRoutesJson: LatLng[][]; passenger: { name: string; phone: string } };
+  ride: { id: string; status: string; deviationState: string; devScore: number | null; sosState: string; pickupLat: number; pickupLng: number; dropLat: number; dropLng: number; routeJson: LatLng[]; altRoutesJson: LatLng[][]; passenger: { name: string; phone: string | null } };
   driverPing: { lat: number; lng: number; at: string } | null;
 };
 const NEXT: Record<string, { to: string; label: string }> = { ACCEPTED: { to: "ARRIVED", label: "I have arrived at pickup" }, ARRIVED: { to: "STARTED", label: "Start trip" }, STARTED: { to: "COMPLETED", label: "Complete trip" } };
@@ -40,8 +40,10 @@ export default function DriverRide({ params }: { params: { id: string } }) {
     if (st.current.pos) st.current.i = distToPolyline(st.current.pos, routes[st.current.route]).index + 1;
   }
 
+  useEffect(() => { if (!active) setRunning(false); }, [active]);
+
   useEffect(() => {
-    if (!running || !ride || source !== "SIM") return;
+    if (!running || !ride || !active || source !== "SIM") return;
     const s = st.current;
     if (!s.pos) { s.pos = [ride.pickupLat, ride.pickupLng]; s.i = 0; }
     const dest: LatLng = [ride.dropLat, ride.dropLng];
@@ -79,7 +81,10 @@ export default function DriverRide({ params }: { params: { id: string } }) {
       <TopBar name="Driver" home="/driver" />
       <main className="page">
         <h1>Trip with {ride.passenger.name}</h1>
-        <p><span className="chip">{ride.status}</span> {ride.sosState !== "NONE" && <span className="chip bad">SOS: {ride.sosState}</span>}</p>
+        <div className="row split" style={{ marginBottom: ".8rem" }}>
+          <p style={{ margin: 0 }}><span className="chip">{ride.status}</span> {ride.sosState !== "NONE" && <span className="chip bad">SOS: {ride.sosState}</span>}</p>
+          <Link href="/driver" className="btn secondary">Back to requests</Link>
+        </div>
         {err && <p className="err" role="alert">{err}</p>}
         <div className="cols">
           <section>
@@ -98,8 +103,8 @@ export default function DriverRide({ params }: { params: { id: string } }) {
                   </div>
                 )}
                 {next && <button className="btn" disabled={ride.status === "ARRIVED" && otp.length !== 4} onClick={() => move(next.to)}>{next.label}</button>}
-                {["ACCEPTED", "ARRIVED"].includes(ride.status) && <button className="btn secondary" onClick={() => move("CANCELLED")}>Cancel trip</button>}
-                {!active && <Link href="/driver" className="btn">Back to requests</Link>}
+                {["ACCEPTED", "ARRIVED", "STARTED"].includes(ride.status) && <button className="btn secondary" onClick={() => { if (ride.status !== "STARTED" || confirm("Cancel this trip in progress?")) move("CANCELLED"); }}>Cancel trip</button>}
+                <Link href="/driver" className="btn secondary">Back to requests</Link>
               </div>
               <small>Waiting time starts when you press arrived and stops when you start the trip. The first 3 minutes are free.</small>
             </div>

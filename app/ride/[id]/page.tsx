@@ -16,8 +16,8 @@ type View = {
     id: string; status: string; startOtp: string | null; sosState: string; deviationState: string; promptedAt: string | null; devScore: number | null; passengerId: string;
     pickupAddress: string; dropAddress: string; pickupLat: number; pickupLng: number; dropLat: number; dropLng: number;
     routeJson: [number, number][]; altRoutesJson: [number, number][][]; estimateJson: FareT; finalJson: FareT | null;
-    passenger: { name: string; phone: string };
-    driver: { name: string; phone: string; vehicleModel: string | null; vehicleColor: string | null; vehiclePlate: string | null } | null;
+    passenger: { name: string; phone: string | null };
+    driver: { name: string; phone: string | null; vehicleModel: string | null; vehicleColor: string | null; vehiclePlate: string | null } | null;
     links: { id: string; token: string; lastViewedAt: string | null; contact: { id: string; name: string; phone: string } }[];
     escalations: { id: string; service: string; status: string; message: string; createdAt: string }[];
   };
@@ -85,6 +85,12 @@ export default function RidePage({ params }: { params: { id: string } }) {
       <main className="page">
         {!online && <div className="banner amber" role="status">You are offline. Location is being saved and will upload when you reconnect{queued ? ` (${queued} waiting)` : ""}. If you need help, use the SMS buttons below.</div>}
         <div className={`banner ${banner.c} ${sosOpen ? "pulse" : ""}`} role="status">{banner.t}</div>
+        <div className="row split" style={{ marginBottom: ".8rem" }}>
+          <Link className="btn secondary" href="/passenger">Back to home</Link>
+          {["REQUESTED", "ACCEPTED", "ARRIVED", "STARTED"].includes(ride.status) && (
+            <button type="button" className="btn secondary" onClick={() => { if (ride.status !== "STARTED" || confirm("Cancel this ride in progress?")) call(`/api/rides/${ride.id}/status`, "POST", { to: "CANCELLED" }); }}>Cancel ride</button>
+          )}
+        </div>
         {msg && <p className="err" role="alert">{msg}</p>}
         {geoError && live && <p className="err">Location is off: {geoError}. Safety features need your location.</p>}
 
@@ -104,10 +110,10 @@ export default function RidePage({ params }: { params: { id: string } }) {
               <p style={{ margin: 0 }}>{ride.pickupAddress}<br /><span className="muted">to</span><br />{ride.dropAddress}</p>
               <small>Ride ID {ride.id}</small>
               {ride.driver ? (
-                <p style={{ marginBottom: 0 }}><strong>{ride.driver.name}</strong> <a href={`tel:${ride.driver.phone}`}>{ride.driver.phone}</a><br />
+                <p style={{ marginBottom: 0 }}><strong>{ride.driver.name}</strong> {ride.driver.phone && <a href={`tel:${ride.driver.phone}`}>{ride.driver.phone}</a>}<br />
                   {ride.driver.vehicleColor} {ride.driver.vehicleModel}, <strong>{ride.driver.vehiclePlate}</strong></p>
               ) : <p className="muted">Waiting for a driver to accept.</p>}
-              {["REQUESTED", "ACCEPTED", "ARRIVED"].includes(ride.status) && <button className="btn secondary" style={{ marginTop: ".6rem" }} onClick={() => call(`/api/rides/${ride.id}/status`, "POST", { to: "CANCELLED" })}>Cancel ride</button>}
+              {["REQUESTED", "ACCEPTED", "ARRIVED", "STARTED"].includes(ride.status) && <button className="btn secondary" style={{ marginTop: ".6rem" }} onClick={() => { if (ride.status !== "STARTED" || confirm("Cancel this ride in progress?")) call(`/api/rides/${ride.id}/status`, "POST", { to: "CANCELLED" }); }}>Cancel ride</button>}
             </div>
             <div className="card">
               <h2>{ride.finalJson ? "Final fare" : "Fare estimate"}</h2>
@@ -162,7 +168,7 @@ export default function RidePage({ params }: { params: { id: string } }) {
               <div className="card alert"><h2>Emergency requests</h2><ul className="list">{ride.escalations.map((e) => <li key={e.id}><strong>{e.service}</strong> <span className={`chip ${chipClass(e.status)}`}>{e.status}</span><small>{e.message} ({ago(e.createdAt)})</small></li>)}</ul></div>
             )}
 
-            {ride.status === "COMPLETED" && <Link className="btn" href="/passenger">Back to home</Link>}
+            <Link className="btn secondary" href="/passenger">Back to home</Link>
           </section>
         </div>
       </main>

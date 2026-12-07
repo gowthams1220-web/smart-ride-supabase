@@ -83,6 +83,12 @@ export default function Passenger() {
     try { const r = await api("/api/rides", "POST", { pickup, drop, vehicleType: vehicle }); router.push(`/ride/${r.id}`); }
     catch (e) { setErr((e as Error).message); setBusy(false); }
   }
+  async function cancelRide(id: string) {
+    if (!confirm("Cancel this ride?")) return;
+    setErr("");
+    try { await api(`/api/rides/${id}/status`, "POST", { to: "CANCELLED" }); refresh(); }
+    catch (e) { setErr((e as Error).message); }
+  }
 
   const liveRide = rides.find((r) => ["REQUESTED", "ACCEPTED", "ARRIVED", "STARTED"].includes(r.status));
   const mapMarkers = [pickup && { pos: [pickup.lat, pickup.lng] as [number, number], color: "#0B7A75", label: "Pickup" }, drop && { pos: [drop.lat, drop.lng] as [number, number], color: "#C8102E", label: "Drop" }].filter(Boolean) as { pos: [number, number]; color: string; label: string }[];
@@ -91,7 +97,15 @@ export default function Passenger() {
     <>
       <TopBar name={me?.name} home="/passenger" />
       <main className="page">
-        {liveRide && <div className="banner amber">You have a ride in progress. <Link href={`/ride/${liveRide.id}`}>Open it</Link></div>}
+        {liveRide && (
+          <div className="banner amber row split">
+            <span>You have a ride in progress ({liveRide.status}).</span>
+            <span className="row">
+              <Link className="btn secondary" href={`/ride/${liveRide.id}`}>Open ride</Link>
+              <button type="button" className="btn danger" onClick={() => cancelRide(liveRide.id)}>Cancel ride</button>
+            </span>
+          </div>
+        )}
         <div className="cols">
           <section>
             <div className="card">
