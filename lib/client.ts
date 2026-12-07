@@ -15,15 +15,24 @@ export function usePoll<T>(url: string | null, ms = 3000) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<ApiError | Error | null>(null);
   const urlRef = useRef(url); urlRef.current = url;
+  const busy = useRef(false);
   const load = useCallback(async () => {
-    if (!urlRef.current) return;
-    try { setData(await api<T>(urlRef.current)); setError(null); } catch (e) { setError(e as Error); }
+    if (!urlRef.current || busy.current) return;
+    busy.current = true;
+    try { setData(await api<T>(urlRef.current)); setError(null); }
+    catch (e) { setError(e as Error); }
+    finally { busy.current = false; }
   }, []);
   useEffect(() => {
     if (!url) return;
-    load();
-    const t = setInterval(load, ms);
-    return () => clearInterval(t);
+    let stop = false;
+    let t: ReturnType<typeof setTimeout> | undefined;
+    const loop = async () => {
+      await load();
+      if (!stop) t = setTimeout(loop, ms);
+    };
+    loop();
+    return () => { stop = true; if (t) clearTimeout(t); };
   }, [url, ms, load]);
   return { data, error, reload: load };
 }
@@ -65,16 +74,23 @@ export function usePinger(rideId: string, enabled: boolean, intervalMs: number) 
 
   useEffect(() => {
     if (!enabled) return;
+    let flushing = false;
     const flush = async () => {
-      const f = fix.current;
-      if (f && Date.now() - f.at < 20000) queue.current.push({ lat: f.lat, lng: f.lng, accuracy: f.accuracy, at: new Date(f.at).toISOString() });
-      if (queue.current.length > 300) queue.current.splice(0, queue.current.length - 300);
-      while (queue.current.length) {
-        const item = queue.current[0];
-        try { await api(`/api/rides/${rideId}/ping`, "POST", item); queue.current.shift(); }
-        catch (e) { if (e instanceof ApiError) queue.current.shift(); else break; } // network error: keep and retry later
+      if (flushing) return;
+      flushing = true;
+      try {
+        const f = fix.current;
+        if (f && Date.now() - f.at < 20000) queue.current.push({ lat: f.lat, lng: f.lng, accuracy: f.accuracy, at: new Date(f.at).toISOString() });
+        if (queue.current.length > 300) queue.current.splice(0, queue.current.length - 300);
+        while (queue.current.length) {
+          const item = queue.current[0];
+          try { await api(`/api/rides/${rideId}/ping`, "POST", item); queue.current.shift(); }
+          catch (e) { if (e instanceof ApiError) queue.current.shift(); else break; } // network error: keep and retry later
+        }
+        setQueued(queue.current.length);
+      } finally {
+        flushing = false;
       }
-      setQueued(queue.current.length);
     };
     flush();
     const t = setInterval(flush, intervalMs);

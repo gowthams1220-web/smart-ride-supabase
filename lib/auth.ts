@@ -21,8 +21,11 @@ export function destroySession() { cookies().delete(COOKIE); }
 export async function getUser() {
   const token = cookies().get(COOKIE)?.value;
   if (!token) return null;
+  let uid: string;
   try {
     const { payload } = await jwtVerify(token, key());
-    return await prisma.user.findUnique({ where: { id: payload.uid as string } });
+    if (typeof payload.uid !== "string" || !payload.uid) return null;
+    uid = payload.uid;
   } catch { return null; }
+  return await prisma.user.findUnique({ where: { id: uid } });
 }

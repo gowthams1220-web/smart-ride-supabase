@@ -15,11 +15,11 @@ Do the steps in order. Total time: about 20 minutes.
 2. Choose the **Transaction pooler** tab and copy the string. It looks like
    `postgresql://postgres.abcdefgh:[YOUR-PASSWORD]@aws-0-ap-south-1.pooler.supabase.com:6543/postgres`
 3. Replace `[YOUR-PASSWORD]` with your database password (remove the brackets).
-4. Add this to the very end of the string: `?pgbouncer=true&connection_limit=1`
+4. Add this to the very end of the string: `?pgbouncer=true&connection_limit=10&pool_timeout=20`
 
 Final value for Vercel (example):
 ```
-postgresql://postgres.abcdefgh:MyPass123@aws-0-ap-south-1.pooler.supabase.com:6543/postgres?pgbouncer=true&connection_limit=1
+postgresql://postgres.abcdefgh:MyPass123@aws-0-ap-south-1.pooler.supabase.com:6543/postgres?pgbouncer=true&connection_limit=10&pool_timeout=20
 ```
 If the password contains `@ # / :` write them as `%40 %23 %2F %3A`.
 
@@ -42,7 +42,7 @@ git push -u origin main
 
 | Name | Value |
 |---|---|
-| `DATABASE_URL` | the Transaction pooler string from Step 2 (with `?pgbouncer=true&connection_limit=1`) |
+| `DATABASE_URL` | the Transaction pooler string from Step 2 (with `?pgbouncer=true&connection_limit=10&pool_timeout=20`) |
 | `AUTH_SECRET` | any long random text, 32+ characters |
 | `CRON_SECRET` | any random text |
 | `DISPATCH_MODE` | `mock` |
@@ -67,7 +67,7 @@ You do not need `npm run setup` because Step 1 already created the tables.
 ## Problems
 | Problem | Fix |
 |---|---|
-| `/api/health` says "cannot connect" | Wrong password or string. Re-copy it, check the `?pgbouncer=true&connection_limit=1` ending, redeploy |
+| `/api/health` says "cannot connect" | Wrong password or string. Re-copy it, check the `?pgbouncer=true&connection_limit=10&pool_timeout=20` ending, redeploy |
 | `/api/health` says tables missing | Run `supabase/schema.sql` in the SQL Editor (Step 1) |
 | "prepared statement already exists" | `?pgbouncer=true` is missing from the Vercel `DATABASE_URL` |
 | Login says Server error on the live site | Check `AUTH_SECRET` is set in Vercel, then redeploy |

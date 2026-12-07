@@ -23,7 +23,7 @@ export default function Track({ params }: { params: { token: string } }) {
   const [result, setResult] = useState<Result | null>(null);
   const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
 
-  if (error && !data) return <main className="page" style={{ maxWidth: 560 }}><h1>Tracking unavailable</h1><p className="err">{error.message}</p></main>;
+  if (error && !data) return <main className="page" style={{ maxWidth: 560 }}><h1>Tracking unavailable</h1><p className="err">{error.message}</p><Link href="/" className="btn secondary">Back to Smart Ride</Link></main>;
   if (!data) return <main className="page"><p>Loading</p></main>;
   const { ride, location: loc } = data;
   const sos = ["ACTIVE", "ESCALATED_POLICE", "ESCALATED_AMBULANCE"].includes(ride.sosState);

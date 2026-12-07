@@ -8,7 +8,7 @@ import { detourDirection, distToPolyline, haversine, moveMeters, moveToward, Lat
 
 const MapView = dynamic(() => import("@/components/MapView"), { ssr: false });
 type V = {
-  ride: { id: string; status: string; deviationState: string; devScore: number | null; sosState: string; pickupLat: number; pickupLng: number; dropLat: number; dropLng: number; routeJson: LatLng[]; altRoutesJson: LatLng[][]; passenger: { name: string; phone: string | null } };
+  ride: { id: string; status: string; deviationState: string; devScore: number | null; sosState: string; pickupLat: number; pickupLng: number; dropLat: number; dropLng: number; routeJson: LatLng[]; altRoutesJson: LatLng[][]; passenger: { name: string; phone: string | null }; driver?: { name: string } | null };
   driverPing: { lat: number; lng: number; at: string } | null;
 };
 const NEXT: Record<string, { to: string; label: string }> = { ACCEPTED: { to: "ARRIVED", label: "I have arrived at pickup" }, ARRIVED: { to: "STARTED", label: "Start trip" }, STARTED: { to: "COMPLETED", label: "Complete trip" } };
@@ -47,23 +47,30 @@ export default function DriverRide({ params }: { params: { id: string } }) {
     const s = st.current;
     if (!s.pos) { s.pos = [ride.pickupLat, ride.pickupLng]; s.i = 0; }
     const dest: LatLng = [ride.dropLat, ride.dropLng];
+    let busy = false;
     const t = setInterval(async () => {
-      const r = [ride.routeJson, ...ride.altRoutesJson][s.route] ?? ride.routeJson;
-      if (!s.pos) return;
-      if (s.mode === "FOLLOW") {
-        if (s.i >= r.length) { setRunning(false); return; }
-        let left = s.speed; // metres to travel this second
-        while (left > 0 && s.i < r.length) {
-          const d = haversine(s.pos, r[s.i]);
-          if (d <= left) { s.pos = r[s.i]; left -= d; s.i++; }
-          else { s.pos = moveToward(s.pos, r[s.i], left); left = 0; }
+      if (busy) return;
+      busy = true;
+      try {
+        const r = [ride.routeJson, ...ride.altRoutesJson][s.route] ?? ride.routeJson;
+        if (!s.pos) return;
+        if (s.mode === "FOLLOW") {
+          if (s.i >= r.length) { setRunning(false); return; }
+          let left = s.speed; // metres to travel this second
+          while (left > 0 && s.i < r.length) {
+            const d = haversine(s.pos, r[s.i]);
+            if (d <= left) { s.pos = r[s.i]; left -= d; s.i++; }
+            else { s.pos = moveToward(s.pos, r[s.i], left); left = 0; }
+          }
+        } else {
+          if (!s.dir) s.dir = detourDirection(s.pos, r[Math.min(s.i, r.length - 1)], dest); // pick a wrong road once, then keep going
+          s.pos = moveMeters(s.pos, s.dir, 40);
         }
-      } else {
-        if (!s.dir) s.dir = detourDirection(s.pos, r[Math.min(s.i, r.length - 1)], dest); // pick a wrong road once, then keep going
-        s.pos = moveMeters(s.pos, s.dir, 40);
-      }
-      setSimPos([s.pos[0], s.pos[1]]);
-      try { await api(`/api/rides/${params.id}/ping`, "POST", { lat: s.pos[0], lng: s.pos[1], accuracy: 10, speed: s.mode === "DETOUR" ? 11 : s.speed }); reload(); } catch (e) { setErr((e as Error).message); }
+        setSimPos([s.pos[0], s.pos[1]]);
+        await api(`/api/rides/${params.id}/ping`, "POST", { lat: s.pos[0], lng: s.pos[1], accuracy: 10, speed: s.mode === "DETOUR" ? 11 : s.speed });
+        reload();
+      } catch (e) { setErr((e as Error).message); }
+      finally { busy = false; }
     }, 1000);
     return () => clearInterval(t);
   }, [running, ride?.id, source, params.id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -78,7 +85,7 @@ export default function DriverRide({ params }: { params: { id: string } }) {
 
   return (
     <>
-      <TopBar name="Driver" home="/driver" />
+      <TopBar name={ride.driver?.name ?? "Driver"} home="/driver" />
       <main className="page">
         <h1>Trip with {ride.passenger.name}</h1>
         <div className="row split" style={{ marginBottom: ".8rem" }}>

@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import TopBar from "@/components/TopBar";
 import FareBreakdown, { FareT } from "@/components/FareBreakdown";
-import { api, inr } from "@/lib/client";
+import { ApiError, api, inr } from "@/lib/client";
 
 const MapView = dynamic(() => import("@/components/MapView"), { ssr: false });
 
@@ -45,6 +45,7 @@ export default function Passenger() {
   const [me, setMe] = useState<{ name: string } | null>(null);
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [rides, setRides] = useState<RideRow[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [pickup, setPickup] = useState<Pt>(); const [drop, setDrop] = useState<Pt>();
   const [active, setActive] = useState<"pickup" | "drop">("pickup");
   const [est, setEst] = useState<Est | null>(null); const [vehicle, setVehicle] = useState("MINI");
@@ -53,9 +54,13 @@ export default function Passenger() {
 
   const refresh = useCallback(async () => {
     try {
-      const m = await api("/api/me"); if (m.user.role !== "PASSENGER") return router.replace("/driver");
-      setMe(m.user); setContacts(m.contacts); setRides(await api("/api/rides"));
-    } catch { router.replace("/"); }
+      const [m, r] = await Promise.all([api("/api/me"), api<RideRow[]>("/api/rides")]);
+      if (m.user.role !== "PASSENGER") return router.replace("/driver");
+      setMe(m.user); setContacts(m.contacts); setRides(r); setLoaded(true);
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 401 || e.status === 403)) return router.replace("/");
+      setErr(e instanceof Error ? e.message : "Could not load your dashboard.");
+    }
   }, [router]);
   useEffect(() => { refresh(); }, [refresh]);
 
@@ -151,7 +156,7 @@ export default function Passenger() {
 
             <div className="card">
               <h2>Your rides</h2>
-              {rides.length === 0 ? <p className="muted">No rides yet.</p> : (
+              {!loaded ? <p className="muted">Loading rides...</p> : rides.length === 0 ? <p className="muted">No rides yet.</p> : (
                 <ul className="list">{rides.map((r) => <li key={r.id}><Link href={`/ride/${r.id}`}>{r.pickupAddress.split(",")[0]} to {r.dropAddress.split(",")[0]}</Link> <span className="chip">{r.status}</span></li>)}</ul>
               )}
             </div>

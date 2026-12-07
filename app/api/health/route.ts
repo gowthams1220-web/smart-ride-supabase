@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { NextResponse } from "next/server";
 export const dynamic = "force-dynamic";
@@ -15,10 +16,14 @@ export async function GET() {
       out.users = await prisma.user.count();
       out.ok = true;
       if (out.users === 0) out.hint = "No users yet. Run: npm run db:seed (or sign up on the home page).";
-    } catch {
-      out.db = "connected, but tables are missing or out of date";
-      out.hint = "Stop the server and run: npm run setup";
-      out.ok = false;
+    } catch (e) {
+      if (e instanceof Prisma.PrismaClientKnownRequestError && ["P2021", "P2022"].includes(e.code)) {
+        out.db = "connected, but tables are missing or out of date";
+        out.hint = "Stop the server and run: npm run setup";
+        out.ok = false;
+      } else {
+        throw e;
+      }
     }
   } catch (e) {
     out.db = "cannot connect";

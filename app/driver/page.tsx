@@ -3,7 +3,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import TopBar from "@/components/TopBar";
-import { api, inr, usePoll } from "@/lib/client";
+import { ApiError, api, inr, usePoll } from "@/lib/client";
 
 type R = { id: string; status: string; vehicleType: string; pickupAddress: string; dropAddress: string; estimateJson: { total: number }; estDistanceM: number; passenger: { name: string } };
 
@@ -12,7 +12,14 @@ export default function Driver() {
   const [me, setMe] = useState<{ name: string; vehiclePlate: string } | null>(null);
   const [err, setErr] = useState("");
   const { data, reload } = usePoll<{ open: R[]; mine: R[] }>("/api/driver/rides", 4000);
-  useEffect(() => { api("/api/me").then((m) => (m.user.role !== "DRIVER" ? router.replace("/passenger") : setMe(m.user))).catch(() => router.replace("/")); }, [router]);
+  useEffect(() => {
+    api("/api/me")
+      .then((m) => (m.user.role !== "DRIVER" ? router.replace("/passenger") : setMe(m.user)))
+      .catch((e) => {
+        if (e instanceof ApiError && (e.status === 401 || e.status === 403)) router.replace("/");
+        else setErr(e instanceof Error ? e.message : "Could not load driver profile.");
+      });
+  }, [router]);
 
   async function accept(id: string) {
     setErr("");
