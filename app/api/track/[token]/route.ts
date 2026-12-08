@@ -16,7 +16,10 @@ export const GET = handle(async (_req: Request, { params }: { params: { token: s
   });
   if (!ride) throw new HttpError(404, "Ride not found.");
   const loc = await latestLocation(ride.id);
-  const trail = await prisma.locationPing.findMany({ where: { rideId: ride.id }, orderBy: { at: "desc" }, take: 30, select: { lat: true, lng: true, at: true } });
+  const trail = await prisma.locationPing.findMany({
+    where: { rideId: ride.id, ...(loc ? { source: loc.source } : {}) },
+    orderBy: { at: "desc" }, take: 30, select: { lat: true, lng: true, at: true },
+  });
   const sosOpen = ["ACTIVE", "ESCALATED_POLICE", "ESCALATED_AMBULANCE"].includes(ride.sosState);
   const deviationOpen = ride.deviationState === "CONTACTS_ALERTED";
   return ok({
@@ -24,6 +27,7 @@ export const GET = handle(async (_req: Request, { params }: { params: { token: s
     ride: {
       id: ride.id, status: ride.status, sosState: ride.sosState, deviationState: deviationOpen ? ride.deviationState : "ON_ROUTE",
       passenger: ride.passenger, driver: ride.driver, pickup: ride.pickupAddress, drop: ride.dropAddress,
+      pickupLat: ride.pickupLat, pickupLng: ride.pickupLng, dropLat: ride.dropLat, dropLng: ride.dropLng,
       route: ride.routeJson, sosStartedAt: ride.sosStartedAt,
     },
     location: loc, trail: trail.reverse(),

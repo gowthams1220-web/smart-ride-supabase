@@ -5,8 +5,9 @@ import { useCallback, useEffect, useState } from "react";
 import TopBar from "@/components/TopBar";
 import HoldButton from "@/components/HoldButton";
 import FareBreakdown, { FareT } from "@/components/FareBreakdown";
+import MapAppLinks from "@/components/MapAppLinks";
 import { ApiError, ago, api, useOnline, usePinger, usePoll } from "@/lib/client";
-import { buildOfflineSms } from "@/lib/message";
+import { buildAlertText, buildOfflineSms, smsUrl, whatsappUrl } from "@/lib/message";
 
 const MapView = dynamic(() => import("@/components/MapView"), { ssr: false });
 type P = { lat: number; lng: number; accuracy: number | null; at: string };
@@ -33,13 +34,14 @@ export default function RidePage({ params }: { params: { id: string } }) {
   const { data, error, reload } = usePoll<View>(`/api/rides/${params.id}`, 3000);
   const online = useOnline();
   const [now, setNow] = useState(Date.now());
-  const [copied, setCopied] = useState(""); const [msg, setMsg] = useState(""); const [pendingSos, setPendingSos] = useState(false);
+  const [copied, setCopied] = useState(""); const [msg, setMsg] = useState(""); const [shareNotice, setShareNotice] = useState(""); const [pendingSos, setPendingSos] = useState(false);
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
 
   const ride = data?.ride;
   const sosOpen = !!ride && SOS_OPEN.includes(ride.sosState);
   const live = !!ride && ["ACCEPTED", "ARRIVED", "STARTED"].includes(ride.status);
-  const { last, queued, geoError } = usePinger(params.id, (live || sosOpen) && !!ride, sosOpen ? 3000 : 6000);
+  const canPing = !!ride && (["REQUESTED", "ACCEPTED", "ARRIVED", "STARTED"].includes(ride.status) || sosOpen);
+  const { last, queued, geoError } = usePinger(params.id, canPing, sosOpen ? 3000 : 6000);
 
   const sendSos = useCallback(async () => {
     setMsg("");
@@ -92,7 +94,7 @@ export default function RidePage({ params }: { params: { id: string } }) {
           )}
         </div>
         {msg && <p className="err" role="alert">{msg}</p>}
-        {geoError && live && <p className="err">Location is off: {geoError}. Safety features need your location.</p>}
+        {geoError && canPing && <p className="err">Location is off: {geoError}. Safety features need your location.</p>}
 
         <div className="cols">
           <section>
@@ -134,7 +136,12 @@ export default function RidePage({ params }: { params: { id: string } }) {
                   </>
                 )}
                 {ride.deviationState === "CONTACTS_ALERTED" && !sosOpen && <button className="btn" style={{ marginTop: ".6rem" }} onClick={() => call(`/api/rides/${ride.id}/deviation`, "POST", { answer: "OK" })}>I am OK, clear the alert</button>}
-                {best && <small style={{ marginTop: ".6rem" }}>Your last location: {best.lat.toFixed(5)}, {best.lng.toFixed(5)} ({ago(best.at)}{best.accuracy ? `, within ${Math.round(best.accuracy)} m` : ""})</small>}
+                {best && (
+                  <div style={{ marginTop: ".6rem" }}>
+                    <small>Your last location: {best.lat.toFixed(5)}, {best.lng.toFixed(5)} ({ago(best.at)}{best.accuracy ? `, within ${Math.round(best.accuracy)} m` : ""})</small>
+                    <MapAppLinks lat={best.lat} lng={best.lng} label="My Smart Ride location" timeIso={best.at.toISOString()} compact />
+                  </div>
+                )}
               </div>
             )}
 
@@ -149,16 +156,57 @@ export default function RidePage({ params }: { params: { id: string } }) {
             )}
 
             <div className="card">
-              <h2>Trusted contacts</h2>
+              <div className="row split" style={{ marginBottom: ".4rem" }}>
+                <h2 style={{ margin: 0 }}>Trusted contacts</h2>
+                {canPing && ride.links.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn secondary sm"
+                    onClick={async () => {
+                      setShareNotice("");
+                      await call(`/api/rides/${ride.id}/share`, "POST");
+                      setShareNotice("Live tracking alerts updated for all trusted contacts.");
+                    }}
+                  >
+                    Share live now
+                  </button>
+                )}
+              </div>
+              {shareNotice && <small style={{ color: "var(--ok)", marginBottom: ".4rem" }}>{shareNotice}</small>}
               <table className="tbl"><tbody>
                 {ride.links.map((l) => {
                   const mine = data.alerts.filter((a) => a.contact?.name === l.contact.name);
                   const lastWeb = mine.find((a) => a.channel === "WEB_LINK"), lastSms = mine.find((a) => a.channel === "SMS_GATEWAY");
+                  const trackUrl = typeof window !== "undefined" ? `${window.location.origin}/track/${l.token}` : `/track/${l.token}`;
+                  const shareText = buildAlertText("SHARE", {
+                    passenger: ride.passenger.name,
+                    driverName: ride.driver?.name ?? "Pending driver assignment",
+                    driverPhone: ride.driver?.phone ?? "-",
+                    plate: ride.driver?.vehiclePlate ?? "-",
+                    rideId: ride.id,
+                    loc: best ? { lat: best.lat, lng: best.lng, at: best.at } : null,
+                    link: trackUrl,
+                  });
                   return (
                     <tr key={l.id}><td><strong>{l.contact.name}</strong><small>{l.lastViewedAt ? `Opened tracking ${ago(l.lastViewedAt)}` : "Has not opened the link yet"}</small>
-                        <small><a href={`/track/${l.token}`} target="_blank" rel="noreferrer">Open contact view</a> {" | "}
-                          <button className="link" style={{ color: "var(--route)" }} onClick={() => { navigator.clipboard?.writeText(`${window.location.origin}/track/${l.token}`); setCopied(l.id); }}>{copied === l.id ? "Copied" : "Copy link"}</button></small></td>
-                      <td>{lastWeb && <span className={`chip ${chipClass(lastWeb.status)}`}>{statusLabel[lastWeb.status] ?? lastWeb.status}</span>}<br />{lastSms && <span className={`chip ${chipClass(lastSms.status)}`}>{statusLabel[lastSms.status] ?? lastSms.status}</span>}</td></tr>
+                        <div className="row" style={{ gap: ".4rem", marginTop: ".35rem" }}>
+                          <a className="btn secondary sm" href={`/track/${l.token}`} target="_blank" rel="noreferrer">Open live view</a>
+                          <a className="btn secondary sm" href={whatsappUrl(l.contact.phone, shareText)} target="_blank" rel="noreferrer">WhatsApp</a>
+                          <a className="btn secondary sm" href={smsUrl([l.contact.phone], shareText)}>SMS</a>
+                          <button type="button" className="btn secondary sm" onClick={async () => {
+                            if (navigator.share) { try { await navigator.share({ title: `${ride.passenger.name}'s Smart Ride`, text: shareText, url: trackUrl }); return; } catch {} }
+                            await navigator.clipboard?.writeText(shareText);
+                            setCopied(l.id);
+                            setTimeout(() => setCopied((c) => (c === l.id ? "" : c)), 2000);
+                          }}>{copied === l.id ? "Copied" : "Share / Copy"}</button>
+                        </div></td>
+                      <td>
+                        <span className={`chip ${chipClass(lastWeb?.status ?? (canPing ? "LINK_LIVE" : ""))}`}>
+                          {lastWeb ? (statusLabel[lastWeb.status] ?? lastWeb.status) : (canPing ? "Live link ready" : "Ended")}
+                        </span>
+                        {lastSms && lastSms.status !== "NOT_CONFIGURED" && <><br /><span className={`chip ${chipClass(lastSms.status)}`}>{statusLabel[lastSms.status] ?? lastSms.status}</span></>}
+                        {lastSms?.status === "NOT_CONFIGURED" && <small>Tap WhatsApp/SMS to send</small>}
+                      </td></tr>
                   );
                 })}
               </tbody></table>

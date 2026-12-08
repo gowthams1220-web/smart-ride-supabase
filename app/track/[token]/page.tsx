@@ -3,14 +3,15 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useState } from "react";
 import HoldButton from "@/components/HoldButton";
+import MapAppLinks from "@/components/MapAppLinks";
 import { ago, api, usePoll } from "@/lib/client";
 
 const MapView = dynamic(() => import("@/components/MapView"), { ssr: false });
 type Esc = { service: string; status: string; provider: string; message: string; at: string; reference?: string | null };
 type T = {
   contactName: string;
-  ride: { id: string; status: string; sosState: string; deviationState: string; passenger: { name: string; phone: string | null }; driver: { name: string; phone: string | null; vehicleModel: string | null; vehicleColor: string | null; vehiclePlate: string | null } | null; pickup: string; drop: string; route: [number, number][] };
-  location: { lat: number; lng: number; accuracy: number | null; at: string } | null;
+  ride: { id: string; status: string; sosState: string; deviationState: string; passenger: { name: string; phone: string | null }; driver: { name: string; phone: string | null; vehicleModel: string | null; vehicleColor: string | null; vehiclePlate: string | null } | null; pickup: string; drop: string; pickupLat: number; pickupLng: number; dropLat: number; dropLng: number; route: [number, number][] };
+  location: { lat: number; lng: number; accuracy: number | null; at: string; source?: string } | null;
   trail: { lat: number; lng: number }[]; canEscalate: boolean; escalations: Esc[];
 };
 type Result = { service: string; status: string; message: string; provider: string; reference?: string; dial: { number: string; label: string } };
@@ -56,14 +57,34 @@ export default function Track({ params }: { params: { token: string } }) {
       <div className={`banner ${banner.c}`} role="status">{banner.t}</div>
 
       <div className="map">
-        <MapView height={340} fitKey={ride.id + (loc ? "L" : "")}
+        <MapView height={340} fitKey={`${ride.id}-${ride.status}-${loc ? "L" : "N"}`}
           routes={[{ coords: ride.route, color: "#2457D6", weight: 4 }, { coords: data.trail.map((t) => [t.lat, t.lng] as [number, number]), color: "#FFB400" }]}
-          markers={loc ? [{ pos: [loc.lat, loc.lng], color: sos ? "#C8102E" : "#FFB400", label: `${ride.passenger.name} (${ago(loc.at)})`, accuracy: loc.accuracy ?? undefined }] : []} />
+          markers={[
+            { pos: [ride.pickupLat, ride.pickupLng], color: "#0B7A75", label: "Pickup", radius: 6 },
+            { pos: [ride.dropLat, ride.dropLng], color: "#C8102E", label: "Drop", radius: 6 },
+            ...(loc ? [{ pos: [loc.lat, loc.lng] as [number, number], color: sos ? "#C8102E" : "#FFB400", label: `${loc.source === "DRIVER" ? "Cab" : ride.passenger.name} (${ago(loc.at)})`, accuracy: loc.accuracy ?? undefined }] : []),
+          ]} />
       </div>
       <div className="card">
-        <h2>Location</h2>
-        {loc ? <p style={{ margin: 0 }}>{loc.lat.toFixed(5)}, {loc.lng.toFixed(5)}<br />Updated <strong>{ago(loc.at)}</strong>{loc.accuracy ? `, accurate to about ${Math.round(loc.accuracy)} m` : ""}.{" "}
-          <a href={`https://maps.google.com/?q=${loc.lat},${loc.lng}`} target="_blank" rel="noreferrer">Open in Maps</a></p> : <p className="muted">No location received yet.</p>}
+        <h2>Live location</h2>
+        {loc ? (
+          <>
+            <p style={{ margin: 0 }}>
+              {loc.lat.toFixed(5)}, {loc.lng.toFixed(5)}
+              <br />
+              Updated <strong>{ago(loc.at)}</strong>
+              {loc.source ? ` (${loc.source === "DRIVER" ? "cab GPS" : "passenger GPS"})` : ""}
+              {loc.accuracy ? `, accurate to about ${Math.round(loc.accuracy)} m` : ""} · auto-refreshes every 3s.
+            </p>
+            <MapAppLinks lat={loc.lat} lng={loc.lng} label={`${ride.passenger.name} — Smart Ride`} timeIso={loc.at} />
+          </>
+        ) : (
+          <>
+            <p className="muted" style={{ margin: 0 }}>Waiting for live GPS signal (auto-refreshes every 3 seconds).</p>
+            <small style={{ marginTop: ".4rem" }}>Pickup pin while waiting:</small>
+            <MapAppLinks lat={ride.pickupLat} lng={ride.pickupLng} label={`Pickup: ${ride.pickup}`} compact />
+          </>
+        )}
         {loc && Date.now() - new Date(loc.at).getTime() > 60000 && <p className="err">This location is more than a minute old. The phone may be offline.</p>}
       </div>
       <div className="card">

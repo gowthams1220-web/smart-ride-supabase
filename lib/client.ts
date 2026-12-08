@@ -57,30 +57,50 @@ export function usePinger(rideId: string, enabled: boolean, intervalMs: number) 
   const [geoError, setGeoError] = useState<string | null>(null);
   const fix = useRef<Fix | null>(null);
   const queue = useRef<{ lat: number; lng: number; accuracy: number; speed?: number; at: string }[]>([]);
+  const flushRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (!enabled || !("geolocation" in navigator)) return;
+    let cancelled = false;
+    const onFix = (p: GeolocationPosition) => {
+      if (cancelled) return;
+      const first = !fix.current;
+      fix.current = { lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy, at: Date.now() };
+      setLast(fix.current);
+      setGeoError(null);
+      if (first) flushRef.current?.();
+    };
     const w = navigator.geolocation.watchPosition(
-      (p) => { fix.current = { lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy, at: Date.now() }; setLast(fix.current); setGeoError(null); },
-      (e) => setGeoError(e.message || "Location permission denied"),
+      onFix,
+      (e) => {
+        if (cancelled) return;
+        setGeoError(e.message || "Location permission denied");
+        if (e.code !== 1) {
+          navigator.geolocation.getCurrentPosition(onFix, () => {}, { enableHighAccuracy: false, maximumAge: 60000, timeout: 10000 });
+        }
+      },
       { enableHighAccuracy: true, maximumAge: 2000, timeout: 15000 },
     );
     // keep the screen awake so the browser keeps sending location
     let lock: { release: () => Promise<void> } | null = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (navigator as any).wakeLock?.request("screen").then((l: any) => (lock = l)).catch(() => {});
-    return () => { navigator.geolocation.clearWatch(w); lock?.release().catch(() => {}); };
+    return () => { cancelled = true; navigator.geolocation.clearWatch(w); lock?.release().catch(() => {}); };
   }, [enabled]);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) { flushRef.current = null; return; }
     let flushing = false;
+    let lastPushedAt = 0;
     const flush = async () => {
       if (flushing) return;
       flushing = true;
       try {
         const f = fix.current;
-        if (f && Date.now() - f.at < 20000) queue.current.push({ lat: f.lat, lng: f.lng, accuracy: f.accuracy, at: new Date(f.at).toISOString() });
+        if (f && f.at !== lastPushedAt && Date.now() - f.at < 20000) {
+          lastPushedAt = f.at;
+          queue.current.push({ lat: f.lat, lng: f.lng, accuracy: f.accuracy, at: new Date(f.at).toISOString() });
+        }
         if (queue.current.length > 300) queue.current.splice(0, queue.current.length - 300);
         while (queue.current.length) {
           const item = queue.current[0];
@@ -92,10 +112,11 @@ export function usePinger(rideId: string, enabled: boolean, intervalMs: number) 
         flushing = false;
       }
     };
+    flushRef.current = flush;
     flush();
     const t = setInterval(flush, intervalMs);
     window.addEventListener("online", flush);
-    return () => { clearInterval(t); window.removeEventListener("online", flush); };
+    return () => { flushRef.current = null; clearInterval(t); window.removeEventListener("online", flush); };
   }, [enabled, rideId, intervalMs]);
 
   return { last, queued, geoError };
