@@ -9,7 +9,9 @@ export const POST = handle(async (req: Request, { params }: { params: { id: stri
   if (!ride) throw new HttpError(404, "Ride not found.");
   const source = ride.driverId === u.id ? "DRIVER" : ride.passengerId === u.id ? "PASSENGER" : null;
   if (!source) throw new HttpError(403, "Not your ride.");
-  if (["COMPLETED", "CANCELLED"].includes(ride.status) && ride.sosState === "NONE") throw new HttpError(409, "Ride has ended; location sharing stopped.");
+  if (["COMPLETED", "CANCELLED"].includes(ride.status) && (source === "DRIVER" || ride.sosState === "NONE")) {
+    throw new HttpError(409, "Ride has ended; location sharing stopped.");
+  }
 
   const b = await body<{ lat: number; lng: number; accuracy?: number; speed?: number; at?: string }>(req);
   const lat = num(b.lat, "lat"), lng = num(b.lng, "lng");

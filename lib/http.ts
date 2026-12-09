@@ -15,7 +15,8 @@ export function handle<A extends any[]>(fn: (...a: A) => Promise<Response>) {
     catch (e: unknown) {
       if (e instanceof HttpError) return NextResponse.json({ error: e.message }, { status: e.status });
       console.error(e);
-      return NextResponse.json({ error: explain(e) }, { status: 500 });
+      const status = isTransientConnectionError(e) ? 503 : 500;
+      return NextResponse.json({ error: explain(e) }, { status });
     }
   };
 }
@@ -37,13 +38,21 @@ export function num(v: unknown, name: string): number {
   return n;
 }
 
-/** Turn common setup problems into instructions instead of a bare "server error". */
+function isTransientConnectionError(e: unknown): boolean {
+  if (e instanceof Prisma.PrismaClientInitializationError) return true;
+  if (e instanceof Prisma.PrismaClientKnownRequestError && ["P1001", "P1002", "P1008", "P1017", "P2024"].includes(e.code)) return true;
+  return false;
+}
+
+/** Turn common setup or transient connection problems into actionable messages instead of a bare "server error". */
 function explain(e: unknown): string {
-  if (e instanceof Prisma.PrismaClientInitializationError)
-    return "Cannot connect to the database. Check DATABASE_URL in your .env file (copy it again from Neon), then restart the server. Open /api/health for details.";
+  if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2024")
+    return "Temporary database connection timeout. Retrying automatically.";
+  if (isTransientConnectionError(e))
+    return "Cannot connect to the database. Check DATABASE_URL in your environment or wake a paused Supabase project, then try again.";
   if (e instanceof Prisma.PrismaClientKnownRequestError && ["P2021", "P2022"].includes(e.code))
-    return "The database tables are out of date. Stop the server and run: npm run setup";
+    return "The database tables are out of date. Run supabase/schema.sql or npm run setup.";
   if (e instanceof Prisma.PrismaClientValidationError)
-    return "The database client is out of date. Stop the server and run: npx prisma generate, then npm run setup, then npm run dev";
+    return "The database client is out of date. Stop the server and run: npx prisma generate.";
   return "Something went wrong on the server. Open /api/health to check the setup.";
 }

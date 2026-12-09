@@ -2,28 +2,74 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 export class ApiError extends Error { constructor(public status: number, message: string) { super(message); } }
+export class NetworkError extends Error { constructor(message = "Network connection lost. Check mobile data or Wi-Fi.") { super(message); } }
+
+export function isConnectionError(e: unknown): boolean {
+  return e instanceof NetworkError || (e instanceof ApiError && e.status >= 500);
+}
+
+// Track live server reachability alongside navigator.onLine so flaky Wi-Fi / captive portals also trigger offline fallbacks.
+let serverReachable = true;
+const reachabilityListeners = new Set<(ok: boolean) => void>();
+function setServerReachable(ok: boolean) {
+  if (serverReachable === ok) return;
+  serverReachable = ok;
+  reachabilityListeners.forEach((fn) => fn(ok));
+}
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export async function api<T = any>(url: string, method = "GET", data?: unknown): Promise<T> {
-  const res = await fetch(url, { method, headers: data ? { "Content-Type": "application/json" } : undefined, body: data ? JSON.stringify(data) : undefined, cache: "no-store" });
+export async function api<T = any>(url: string, method = "GET", data?: unknown, opts?: { timeoutMs?: number }): Promise<T> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), opts?.timeoutMs ?? 12000);
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method,
+      headers: data ? { "Content-Type": "application/json" } : undefined,
+      body: data ? JSON.stringify(data) : undefined,
+      cache: "no-store",
+      signal: ctrl.signal,
+    });
+  } catch (e) {
+    setServerReachable(false);
+    const timedOut = e instanceof Error && e.name === "AbortError";
+    throw new NetworkError(timedOut ? "Connection timed out. Check your internet connection." : "No internet connection. Check mobile data or Wi-Fi.");
+  } finally {
+    clearTimeout(timer);
+  }
+
   const j = await res.json().catch(() => ({}));
+  if (res.status >= 502 && res.status <= 504) {
+    setServerReachable(false);
+    throw new ApiError(res.status, j.error || "Network gateway temporarily unavailable. Retrying...");
+  }
+  setServerReachable(true);
   if (!res.ok) throw new ApiError(res.status, j.error || "Request failed");
   return j as T;
 }
 
 export function usePoll<T>(url: string | null, ms = 3000) {
   const [data, setData] = useState<T | null>(null);
-  const [error, setError] = useState<ApiError | Error | null>(null);
+  const [error, setError] = useState<ApiError | NetworkError | Error | null>(null);
   const urlRef = useRef(url); urlRef.current = url;
   const busy = useRef(false);
+  const mounted = useRef(true);
+
   const load = useCallback(async () => {
     if (!urlRef.current || busy.current) return;
     busy.current = true;
-    try { setData(await api<T>(urlRef.current)); setError(null); }
-    catch (e) { setError(e as Error); }
-    finally { busy.current = false; }
-  }, []);
+    try {
+      const next = await api<T>(urlRef.current, "GET", undefined, { timeoutMs: Math.max(8000, ms + 4000) });
+      if (mounted.current) { setData(next); setError(null); }
+    } catch (e) {
+      if (mounted.current) setError(e as Error);
+    } finally {
+      busy.current = false;
+    }
+  }, [ms]);
+
   useEffect(() => {
+    mounted.current = true;
     if (!url) return;
     let stop = false;
     let t: ReturnType<typeof setTimeout> | undefined;
@@ -31,21 +77,43 @@ export function usePoll<T>(url: string | null, ms = 3000) {
       await load();
       if (!stop) t = setTimeout(loop, ms);
     };
+    const onRecover = () => {
+      if (!stop && document.visibilityState !== "hidden") load();
+    };
     loop();
-    return () => { stop = true; if (t) clearTimeout(t); };
+    window.addEventListener("online", onRecover);
+    window.addEventListener("focus", onRecover);
+    document.addEventListener("visibilitychange", onRecover);
+    return () => {
+      stop = true;
+      mounted.current = false;
+      if (t) clearTimeout(t);
+      window.removeEventListener("online", onRecover);
+      window.removeEventListener("focus", onRecover);
+      document.removeEventListener("visibilitychange", onRecover);
+    };
   }, [url, ms, load]);
   return { data, error, reload: load };
 }
 
 export function useOnline() {
-  const [online, setOnline] = useState(true);
+  const [browserOnline, setBrowserOnline] = useState(true);
+  const [reachable, setReachable] = useState(serverReachable);
   useEffect(() => {
-    setOnline(navigator.onLine);
-    const on = () => setOnline(true), off = () => setOnline(false);
-    window.addEventListener("online", on); window.addEventListener("offline", off);
-    return () => { window.removeEventListener("online", on); window.removeEventListener("offline", off); };
+    setBrowserOnline(navigator.onLine);
+    setReachable(serverReachable);
+    const on = () => { setBrowserOnline(true); setServerReachable(true); };
+    const off = () => setBrowserOnline(false);
+    window.addEventListener("online", on);
+    window.addEventListener("offline", off);
+    reachabilityListeners.add(setReachable);
+    return () => {
+      window.removeEventListener("online", on);
+      window.removeEventListener("offline", off);
+      reachabilityListeners.delete(setReachable);
+    };
   }, []);
-  return online;
+  return browserOnline && reachable;
 }
 
 export type Fix = { lat: number; lng: number; accuracy: number; at: number };
@@ -104,19 +172,29 @@ export function usePinger(rideId: string, enabled: boolean, intervalMs: number) 
         if (queue.current.length > 300) queue.current.splice(0, queue.current.length - 300);
         while (queue.current.length) {
           const item = queue.current[0];
-          try { await api(`/api/rides/${rideId}/ping`, "POST", item); queue.current.shift(); }
-          catch (e) { if (e instanceof ApiError) queue.current.shift(); else break; } // network error: keep and retry later
+          try { await api(`/api/rides/${rideId}/ping`, "POST", item, { timeoutMs: 8000 }); queue.current.shift(); }
+          catch (e) {
+            if (e instanceof ApiError && e.status >= 400 && e.status < 500) queue.current.shift();
+            else break; // keep queued across network disconnects and transient 5xx responses
+          }
         }
         setQueued(queue.current.length);
       } finally {
         flushing = false;
       }
     };
+    const onRecover = () => { if (document.visibilityState !== "hidden") flush(); };
     flushRef.current = flush;
     flush();
     const t = setInterval(flush, intervalMs);
-    window.addEventListener("online", flush);
-    return () => { flushRef.current = null; clearInterval(t); window.removeEventListener("online", flush); };
+    window.addEventListener("online", onRecover);
+    document.addEventListener("visibilitychange", onRecover);
+    return () => {
+      flushRef.current = null;
+      clearInterval(t);
+      window.removeEventListener("online", onRecover);
+      document.removeEventListener("visibilitychange", onRecover);
+    };
   }, [enabled, rideId, intervalMs]);
 
   return { last, queued, geoError };

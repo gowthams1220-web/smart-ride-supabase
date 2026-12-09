@@ -7,13 +7,13 @@ import HoldButton from "@/components/HoldButton";
 import FareBreakdown, { FareT } from "@/components/FareBreakdown";
 import MapAppLinks from "@/components/MapAppLinks";
 import UpiPaymentBox from "@/components/UpiPaymentBox";
-import { ApiError, ago, api, inr, useOnline, usePinger, usePoll } from "@/lib/client";
+import { ApiError, ago, api, inr, isConnectionError, useOnline, usePinger, usePoll } from "@/lib/client";
 import { buildAlertText, buildOfflineSms, smsUrl, whatsappUrl } from "@/lib/message";
 import { PLATFORM_UPI_ID, paymentSummary } from "@/lib/upi";
 
 const MapView = dynamic(() => import("@/components/MapView"), { ssr: false });
 type P = { lat: number; lng: number; accuracy: number | null; at: string };
-type Alert = { id: string; type: string; channel: string; status: string; detail: string | null; createdAt: string; contact: { name: string } | null };
+type Alert = { id: string; contactId?: string | null; type: string; channel: string; status: string; detail: string | null; createdAt: string; contact: { name: string; phone?: string | null } | null };
 type View = {
   ride: {
     id: string; status: string; startOtp: string | null; sosState: string; deviationState: string; promptedAt: string | null; devScore: number | null; passengerId: string;
@@ -31,7 +31,7 @@ type View = {
 const STATUS_TEXT: Record<string, string> = { REQUESTED: "Looking for a driver", ACCEPTED: "Driver is on the way", ARRIVED: "Driver has arrived", STARTED: "Trip in progress", COMPLETED: "Trip completed", CANCELLED: "Ride cancelled" };
 const SOS_OPEN = ["ACTIVE", "ESCALATED_POLICE", "ESCALATED_AMBULANCE"];
 const chipClass = (s: string) => (["SENT", "LINK_LIVE", "FORWARDED"].includes(s) ? "ok" : ["FAILED"].includes(s) ? "bad" : "mid");
-const statusLabel: Record<string, string> = { LINK_LIVE: "Live link ready", SENT: "SMS accepted by gateway", FAILED: "Failed", NOT_CONFIGURED: "SMS gateway not set up" };
+const statusLabel: Record<string, string> = { LINK_LIVE: "Live link ready", SENT: "Sent", FAILED: "Failed", NOT_CONFIGURED: "Tap to send" };
 
 export default function RidePage({ params }: { params: { id: string } }) {
   const { data, error, reload } = usePoll<View>(`/api/rides/${params.id}`, 3000);
@@ -45,13 +45,14 @@ export default function RidePage({ params }: { params: { id: string } }) {
   const live = !!ride && ["ACCEPTED", "ARRIVED", "STARTED"].includes(ride.status);
   const canPing = !!ride && (["REQUESTED", "ACCEPTED", "ARRIVED", "STARTED"].includes(ride.status) || sosOpen);
   const { last, queued, geoError } = usePinger(params.id, canPing, sosOpen ? 3000 : 6000);
+  const connDown = !online || isConnectionError(error);
 
   const sendSos = useCallback(async () => {
     setMsg("");
     try { await api(`/api/rides/${params.id}/sos`, "POST"); setPendingSos(false); reload(); }
     catch (e) {
-      if (e instanceof ApiError) { setMsg(e.message); setPendingSos(false); }
-      else { setPendingSos(true); setMsg("No internet connection. Send the SMS below now. We keep retrying the online alert automatically."); }
+      if (e instanceof ApiError && e.status < 500) { setMsg(e.message); setPendingSos(false); }
+      else { setPendingSos(true); setMsg("Network connection issue. Use WhatsApp or SMS below right now — online SOS will retry automatically."); }
     }
   }, [params.id, reload]);
   useEffect(() => { if (pendingSos && online) sendSos(); }, [online, pendingSos, sendSos]);
@@ -62,14 +63,45 @@ export default function RidePage({ params }: { params: { id: string } }) {
     try { await api(path, method, body); reload(); } catch (e) { setMsg((e as Error).message); }
   }
 
-  if (error && !data) return <><TopBar home="/passenger" /><main className="page"><p className="err">{error.message}</p><Link href="/passenger">Back</Link></main></>;
+  if (error && !data) {
+    return (
+      <>
+        <TopBar home="/passenger" />
+        <main className="page" style={{ maxWidth: 560 }}>
+          <div className="card warn">
+            <h2>{isConnectionError(error) ? "Network connection lost" : "Unable to load ride"}</h2>
+            <p className="err">{error.message}</p>
+            {isConnectionError(error) && <p className="muted">Trying to reconnect automatically when internet returns.</p>}
+            <div className="row">
+              <button type="button" className="btn" onClick={reload}>Retry now</button>
+              <Link className="btn secondary" href="/passenger">Back to home</Link>
+            </div>
+          </div>
+        </main>
+      </>
+    );
+  }
   if (!data || !ride) return <><TopBar home="/passenger" /><main className="page"><p>Loading ride</p></main></>;
 
   const best = last ? { lat: last.lat, lng: last.lng, at: new Date(last.at), accuracy: last.accuracy } : data.passengerPing ? { ...data.passengerPing, at: new Date(data.passengerPing.at) } : data.driverPing ? { ...data.driverPing, at: new Date(data.driverPing.at) } : null;
-  const smsBody = buildOfflineSms({ passenger: ride.passenger.name, driverName: ride.driver?.name ?? "unknown", driverPhone: ride.driver?.phone ?? "-", plate: ride.driver?.vehiclePlate ?? "-", rideId: ride.id, lat: best?.lat, lng: best?.lng, at: best?.at });
-  const smsHref = (nums: string[]) => `sms:${nums.join(",")}?&body=${encodeURIComponent(smsBody)}`;
+  const shareLoc = best ? { lat: best.lat, lng: best.lng, at: best.at } : { lat: ride.pickupLat, lng: ride.pickupLng, at: new Date() };
+  const smsBody = buildOfflineSms({ passenger: ride.passenger.name, driverName: ride.driver?.name ?? "unknown", driverPhone: ride.driver?.phone ?? "-", plate: ride.driver?.vehiclePlate ?? "-", rideId: ride.id, lat: shareLoc.lat, lng: shareLoc.lng, at: shareLoc.at });
+  const smsHref = (nums: string[]) => smsUrl(nums, smsBody);
   const contacts = ride.links.map((l) => l.contact);
   const pay = paymentSummary(ride);
+  const alertKind = sosOpen ? "SOS" : "SHARE";
+  const allWaSent = ride.links.length > 0 && ride.links.every((l) => data.alerts.find((a) => a.contact?.name === l.contact.name && a.channel === "WHATSAPP")?.status === "SENT");
+  const allSmsSent = ride.links.length > 0 && ride.links.every((l) => data.alerts.find((a) => a.contact?.name === l.contact.name && a.channel === "SMS_GATEWAY")?.status === "SENT");
+  const firstTrackUrl = typeof window !== "undefined" && ride.links[0] ? `${window.location.origin}/track/${ride.links[0].token}` : ride.links[0] ? `/track/${ride.links[0].token}` : "";
+  const allContactsText = buildAlertText(alertKind, {
+    passenger: ride.passenger.name,
+    driverName: ride.driver?.name ?? "Pending driver assignment",
+    driverPhone: ride.driver?.phone ?? "-",
+    plate: ride.driver?.vehiclePlate ?? "-",
+    rideId: ride.id,
+    loc: shareLoc,
+    link: firstTrackUrl,
+  });
 
   const prompt = ride.deviationState === "PASSENGER_PROMPTED" && ride.promptedAt;
   const left = prompt ? Math.max(0, data.promptTimeoutS - Math.round((now - new Date(ride.promptedAt!).getTime()) / 1000)) : 0;
@@ -81,7 +113,7 @@ export default function RidePage({ params }: { params: { id: string } }) {
     ...(best ? [{ pos: [best.lat, best.lng] as [number, number], color: "#FFB400", label: `You (${ago(best.at)})`, accuracy: best.accuracy ?? undefined }] : []),
   ];
 
-  const banner = sosOpen ? { c: "red", t: ride.sosState === "ACTIVE" ? "SOS is active. Your trusted contacts have been alerted." : `SOS is active. A contact asked for ${ride.sosState === "ESCALATED_POLICE" ? "police" : "an ambulance"}.` }
+  const banner = sosOpen ? { c: "red", t: ride.sosState === "ACTIVE" ? "SOS is active. Your trusted contacts have been alerted silently." : `SOS is active. A contact asked for ${ride.sosState === "ESCALATED_POLICE" ? "police" : "an ambulance"}.` }
     : ride.deviationState === "CONTACTS_ALERTED" ? { c: "amber", t: "Your contacts were told about a possible route deviation because you did not respond. Tap I'm OK if you are safe." }
     : ride.sosState === "CANCELLED" ? { c: "green", t: "SOS cancelled. Your contacts were informed." } : { c: "", t: STATUS_TEXT[ride.status] };
 
@@ -89,7 +121,12 @@ export default function RidePage({ params }: { params: { id: string } }) {
     <>
       <TopBar name={ride.passenger.name} home="/passenger" />
       <main className="page">
-        {!online && <div className="banner amber" role="status">You are offline. Location is being saved and will upload when you reconnect{queued ? ` (${queued} waiting)` : ""}. If you need help, use the SMS buttons below.</div>}
+        {connDown && (
+          <div className="banner amber row split" role="status">
+            <span>Network connection lost. Location is being saved and will upload when you reconnect{queued ? ` (${queued} waiting)` : ""}. If you need help, use the SMS buttons below.</span>
+            <button type="button" className="btn secondary sm" onClick={reload}>Retry</button>
+          </div>
+        )}
         <div className={`banner ${banner.c} ${sosOpen ? "pulse" : ""}`} role="status">{banner.t}</div>
         <div className="row split" style={{ marginBottom: ".8rem" }}>
           <Link className="btn secondary" href="/passenger">Back to home</Link>
@@ -200,12 +237,12 @@ export default function RidePage({ params }: { params: { id: string } }) {
               </div>
             )}
 
-            {(!online || pendingSos || sosOpen) && contacts.length > 0 && (
+            {(connDown || pendingSos || sosOpen) && contacts.length > 0 && (
               <div className="card alert">
                 <h2>No data? Send an SMS</h2>
-                <p className="muted">Works with mobile signal but no internet. Your phone opens a message with your details and GPS coordinates. Press send.</p>
+                <p className="muted">Works with mobile signal even without internet. Your phone opens a message addressed to each contact&apos;s number with your GPS location.</p>
                 <a className="btn danger" href={smsHref(contacts.map((c) => c.phone))}>Text all trusted contacts</a>
-                <ul className="list" style={{ marginTop: ".6rem" }}>{contacts.map((c) => <li key={c.id} className="row split"><span>{c.name}</span><a className="btn secondary" href={smsHref([c.phone])}>Text {c.name}</a></li>)}</ul>
+                <ul className="list" style={{ marginTop: ".6rem" }}>{contacts.map((c) => <li key={c.id} className="row split"><span>{c.name} <small>{c.phone}</small></span><a className="btn secondary" href={smsHref([c.phone])}>Text {c.name}</a></li>)}</ul>
                 <small>{smsBody}</small>
               </div>
             )}
@@ -213,37 +250,51 @@ export default function RidePage({ params }: { params: { id: string } }) {
             <div className="card">
               <div className="row split" style={{ marginBottom: ".4rem" }}>
                 <h2 style={{ margin: 0 }}>Trusted contacts</h2>
-                {canPing && ride.links.length > 0 && (
-                  <button
-                    type="button"
-                    className="btn secondary sm"
-                    onClick={async () => {
-                      setShareNotice("");
-                      await call(`/api/rides/${ride.id}/share`, "POST");
-                      setShareNotice("Live tracking alerts updated for all trusted contacts.");
-                    }}
-                  >
-                    Share live now
-                  </button>
-                )}
+                <span className="row">
+                  {canPing && contacts.length > 0 && (
+                    <a className="btn secondary sm" href={smsUrl(contacts.map((c) => c.phone), allContactsText)}>SMS all</a>
+                  )}
+                  {canPing && ride.links.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn secondary sm"
+                      onClick={async () => {
+                        setShareNotice("");
+                        await call(`/api/rides/${ride.id}/share`, "POST");
+                        setShareNotice("Live location alerts sent for all trusted contacts.");
+                      }}
+                    >
+                      Share live now
+                    </button>
+                  )}
+                </span>
               </div>
+              {(ride.status === "STARTED" || sosOpen) && contacts.length > 0 && (
+                <small style={{ color: allWaSent && allSmsSent ? "var(--ok)" : "var(--ink)", marginBottom: ".45rem" }}>
+                  {allWaSent && allSmsSent
+                    ? "Live location and tracking links were automatically sent via WhatsApp and SMS to every contact's mobile number."
+                    : "Trip live tracking is active. Tap WhatsApp or SMS next to any contact's mobile number to open a pre-filled message right away (or add Twilio / Meta WhatsApp API keys for silent server delivery)."}
+                </small>
+              )}
               {shareNotice && <small style={{ color: "var(--ok)", marginBottom: ".4rem" }}>{shareNotice}</small>}
               <table className="tbl"><tbody>
                 {ride.links.map((l) => {
-                  const mine = data.alerts.filter((a) => a.contact?.name === l.contact.name);
-                  const lastWeb = mine.find((a) => a.channel === "WEB_LINK"), lastSms = mine.find((a) => a.channel === "SMS_GATEWAY");
+                  const mine = data.alerts.filter((a) => (a.contactId ? a.contactId === l.contact.id : a.contact?.name === l.contact.name));
+                  const lastWeb = mine.find((a) => a.channel === "WEB_LINK");
+                  const lastWa = mine.find((a) => a.channel === "WHATSAPP");
+                  const lastSms = mine.find((a) => a.channel === "SMS_GATEWAY");
                   const trackUrl = typeof window !== "undefined" ? `${window.location.origin}/track/${l.token}` : `/track/${l.token}`;
-                  const shareText = buildAlertText("SHARE", {
+                  const shareText = buildAlertText(alertKind, {
                     passenger: ride.passenger.name,
                     driverName: ride.driver?.name ?? "Pending driver assignment",
                     driverPhone: ride.driver?.phone ?? "-",
                     plate: ride.driver?.vehiclePlate ?? "-",
                     rideId: ride.id,
-                    loc: best ? { lat: best.lat, lng: best.lng, at: best.at } : null,
+                    loc: shareLoc,
                     link: trackUrl,
                   });
                   return (
-                    <tr key={l.id}><td><strong>{l.contact.name}</strong><small>{l.lastViewedAt ? `Opened tracking ${ago(l.lastViewedAt)}` : "Has not opened the link yet"}</small>
+                    <tr key={l.id}><td><strong>{l.contact.name}</strong> <small>{l.contact.phone} · {l.lastViewedAt ? `Opened tracking ${ago(l.lastViewedAt)}` : "Not opened yet"}</small>
                         <div className="row" style={{ gap: ".4rem", marginTop: ".35rem" }}>
                           <a className="btn secondary sm" href={`/track/${l.token}`} target="_blank" rel="noreferrer">Open live view</a>
                           <a className="btn secondary sm" href={whatsappUrl(l.contact.phone, shareText)} target="_blank" rel="noreferrer">WhatsApp</a>
@@ -259,8 +310,16 @@ export default function RidePage({ params }: { params: { id: string } }) {
                         <span className={`chip ${chipClass(lastWeb?.status ?? (canPing ? "LINK_LIVE" : ""))}`}>
                           {lastWeb ? (statusLabel[lastWeb.status] ?? lastWeb.status) : (canPing ? "Live link ready" : "Ended")}
                         </span>
-                        {lastSms && lastSms.status !== "NOT_CONFIGURED" && <><br /><span className={`chip ${chipClass(lastSms.status)}`}>{statusLabel[lastSms.status] ?? lastSms.status}</span></>}
-                        {lastSms?.status === "NOT_CONFIGURED" && <small>Tap WhatsApp/SMS to send</small>}
+                        {lastWa && (
+                          <><br /><span className={`chip ${chipClass(lastWa.status)}`} style={{ marginTop: ".2rem" }}>
+                            WhatsApp: {statusLabel[lastWa.status] ?? lastWa.status}
+                          </span></>
+                        )}
+                        {lastSms && (
+                          <><br /><span className={`chip ${chipClass(lastSms.status)}`} style={{ marginTop: ".2rem" }}>
+                            SMS: {statusLabel[lastSms.status] ?? lastSms.status}
+                          </span></>
+                        )}
                       </td></tr>
                   );
                 })}

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import HoldButton from "@/components/HoldButton";
 import MapAppLinks from "@/components/MapAppLinks";
-import { ago, api, usePoll } from "@/lib/client";
+import { ago, api, isConnectionError, useOnline, usePoll } from "@/lib/client";
 
 const MapView = dynamic(() => import("@/components/MapView"), { ssr: false });
 type Esc = { service: string; status: string; provider: string; message: string; at: string; reference?: string | null };
@@ -19,13 +19,26 @@ const chip = (s: string) => (s === "FORWARDED" ? "ok" : s === "FAILED" ? "bad" :
 
 export default function Track({ params }: { params: { token: string } }) {
   const { data, error, reload } = usePoll<T>(`/api/track/${params.token}`, 3000);
+  const online = useOnline();
   const [choose, setChoose] = useState(false);
   const [pending, setPending] = useState<"POLICE" | "AMBULANCE" | null>(null);
   const [result, setResult] = useState<Result | null>(null);
   const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
 
-  if (error && !data) return <main className="page" style={{ maxWidth: 560 }}><h1>Tracking unavailable</h1><p className="err">{error.message}</p><Link href="/" className="btn secondary">Back to Smart Ride</Link></main>;
+  if (error && !data) {
+    return (
+      <main className="page" style={{ maxWidth: 560 }}>
+        <h1>{isConnectionError(error) ? "Network connection lost" : "Tracking unavailable"}</h1>
+        <p className="err">{error.message}</p>
+        <div className="row">
+          <button type="button" className="btn" onClick={reload}>Retry now</button>
+          <Link href="/" className="btn secondary">Back to Smart Ride</Link>
+        </div>
+      </main>
+    );
+  }
   if (!data) return <main className="page"><p>Loading</p></main>;
+  const connDown = !online || isConnectionError(error);
   const { ride, location: loc } = data;
   const sos = ["ACTIVE", "ESCALATED_POLICE", "ESCALATED_AMBULANCE"].includes(ride.sosState);
   const dev = ride.deviationState === "CONTACTS_ALERTED";
@@ -54,6 +67,12 @@ export default function Track({ params }: { params: { token: string } }) {
           <Link href="/" className="btn secondary">Back to Smart Ride</Link>
         </div>
         <h1>{ride.passenger.name}&apos;s trip</h1>
+        {connDown && (
+          <div className="banner amber row split" role="status">
+            <span>Network connection interrupted — showing last known location, reconnecting...</span>
+            <button type="button" className="btn secondary sm" onClick={reload}>Retry</button>
+          </div>
+        )}
       <div className={`banner ${banner.c}`} role="status">{banner.t}</div>
 
       <div className="map">

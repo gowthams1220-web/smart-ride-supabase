@@ -3,19 +3,20 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import TopBar from "@/components/TopBar";
-import { api, ago, inr, usePinger, usePoll } from "@/lib/client";
+import { api, ago, inr, isConnectionError, useOnline, usePinger, usePoll } from "@/lib/client";
 import { detourDirection, distToPolyline, haversine, moveMeters, moveToward, LatLng } from "@/lib/geo";
 import { paymentSummary } from "@/lib/upi";
 
 const MapView = dynamic(() => import("@/components/MapView"), { ssr: false });
 type V = {
-  ride: { id: string; status: string; deviationState: string; devScore: number | null; sosState: string; pickupLat: number; pickupLng: number; dropLat: number; dropLng: number; routeJson: LatLng[]; altRoutesJson: LatLng[][]; estimateJson?: { total: number }; finalJson?: { total: number } | null; paymentMethod?: string; paymentTiming?: string; paymentStatus?: string; paidAmount?: number | null; upiRef?: string | null; passenger: { name: string; phone: string | null }; driver?: { name: string } | null };
+  ride: { id: string; status: string; deviationState: string; devScore: number | null; pickupLat: number; pickupLng: number; dropLat: number; dropLng: number; routeJson: LatLng[]; altRoutesJson: LatLng[][]; estimateJson?: { total: number }; finalJson?: { total: number } | null; paymentMethod?: string; paymentTiming?: string; paymentStatus?: string; paidAmount?: number | null; upiRef?: string | null; passenger: { name: string; phone: string | null }; driver?: { name: string } | null };
   driverPing: { lat: number; lng: number; at: string } | null;
 };
 const NEXT: Record<string, { to: string; label: string }> = { ACCEPTED: { to: "ARRIVED", label: "I have arrived at pickup" }, ARRIVED: { to: "STARTED", label: "Start trip" }, STARTED: { to: "COMPLETED", label: "Complete trip" } };
 
 export default function DriverRide({ params }: { params: { id: string } }) {
-  const { data, reload } = usePoll<V>(`/api/rides/${params.id}`, 2500);
+  const { data, error, reload } = usePoll<V>(`/api/rides/${params.id}`, 2500);
+  const online = useOnline();
   const [err, setErr] = useState("");
   const [payBusy, setPayBusy] = useState(false);
   const [otp, setOtp] = useState("");
@@ -69,9 +70,11 @@ export default function DriverRide({ params }: { params: { id: string } }) {
           s.pos = moveMeters(s.pos, s.dir, 40);
         }
         setSimPos([s.pos[0], s.pos[1]]);
-        await api(`/api/rides/${params.id}/ping`, "POST", { lat: s.pos[0], lng: s.pos[1], accuracy: 10, speed: s.mode === "DETOUR" ? 11 : s.speed });
+        await api(`/api/rides/${params.id}/ping`, "POST", { lat: s.pos[0], lng: s.pos[1], accuracy: 10, speed: s.mode === "DETOUR" ? 11 : s.speed }, { timeoutMs: 6000 });
         reload();
-      } catch (e) { setErr((e as Error).message); }
+      } catch (e) {
+        if (!isConnectionError(e)) setErr((e as Error).message);
+      }
       finally { busy = false; }
     }, 1000);
     return () => clearInterval(t);
@@ -81,10 +84,28 @@ export default function DriverRide({ params }: { params: { id: string } }) {
     setErr("");
     try { await api(`/api/rides/${params.id}/status`, "POST", { to, otp: to === "STARTED" ? otp : undefined }); if (to === "STARTED") setOtp(""); if (to === "COMPLETED" || to === "CANCELLED") setRunning(false); reload(); } catch (e) { setErr((e as Error).message); }
   }
+  if (error && !ride) {
+    return (
+      <>
+        <TopBar home="/driver" />
+        <main className="page" style={{ maxWidth: 560 }}>
+          <div className="card warn">
+            <h2>{isConnectionError(error) ? "Network connection lost" : "Unable to load trip"}</h2>
+            <p className="err">{error.message}</p>
+            <div className="row">
+              <button type="button" className="btn" onClick={reload}>Retry now</button>
+              <Link href="/driver" className="btn secondary">Back to requests</Link>
+            </div>
+          </div>
+        </main>
+      </>
+    );
+  }
   if (!ride) return <><TopBar home="/driver" /><main className="page"><p>Loading</p></main></>;
   const pos: LatLng | null = simPos ?? (data?.driverPing ? [data.driverPing.lat, data.driverPing.lng] : null);
   const next = NEXT[ride.status];
   const pay = paymentSummary(ride);
+  const connDown = !online || isConnectionError(error);
 
   async function settlePayment(action: "CONFIRM_RECEIVED" | "MARK_REFUNDED") {
     setErr(""); setPayBusy(true);
@@ -97,9 +118,15 @@ export default function DriverRide({ params }: { params: { id: string } }) {
     <>
       <TopBar name={ride.driver?.name ?? "Driver"} home="/driver" />
       <main className="page">
+        {connDown && (
+          <div className="banner amber row split" role="status">
+            <span>Network connection lost. GPS uploads pause or queue until connectivity returns.</span>
+            <button type="button" className="btn secondary sm" onClick={reload}>Retry</button>
+          </div>
+        )}
         <h1>Trip with {ride.passenger.name}</h1>
         <div className="row split" style={{ marginBottom: ".8rem" }}>
-          <p style={{ margin: 0 }}><span className="chip">{ride.status}</span> {ride.sosState !== "NONE" && <span className="chip bad">SOS: {ride.sosState}</span>}</p>
+          <p style={{ margin: 0 }}><span className="chip">{ride.status}</span></p>
           <Link href="/driver" className="btn secondary">Back to requests</Link>
         </div>
         {err && <p className="err" role="alert">{err}</p>}

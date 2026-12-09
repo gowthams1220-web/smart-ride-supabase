@@ -3,25 +3,30 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import TopBar from "@/components/TopBar";
-import { ApiError, api, inr, usePoll } from "@/lib/client";
+import { ApiError, api, inr, isConnectionError, useOnline, usePoll } from "@/lib/client";
 import { paymentSummary } from "@/lib/upi";
 
 type R = { id: string; status: string; vehicleType: string; pickupAddress: string; dropAddress: string; estimateJson: { total: number }; finalJson?: { total: number } | null; estDistanceM: number; paymentMethod?: string; paymentTiming?: string; paymentStatus?: string; paidAmount?: number | null; passenger: { name: string } };
 
 export default function Driver() {
   const router = useRouter();
+  const online = useOnline();
   const [me, setMe] = useState<{ name: string; vehiclePlate: string; upiId?: string | null } | null>(null);
   const [upi, setUpi] = useState("");
   const [upiMsg, setUpiMsg] = useState("");
   const [err, setErr] = useState("");
-  const { data, reload } = usePoll<{ open: R[]; mine: R[] }>("/api/driver/rides", 4000);
+  const { data, error, reload } = usePoll<{ open: R[]; mine: R[] }>("/api/driver/rides", 4000);
   useEffect(() => {
-    api("/api/me")
-      .then((m) => (m.user.role !== "DRIVER" ? router.replace("/passenger") : (setMe(m.user), setUpi(m.user.upiId || ""))))
-      .catch((e) => {
-        if (e instanceof ApiError && (e.status === 401 || e.status === 403)) router.replace("/");
-        else setErr(e instanceof Error ? e.message : "Could not load driver profile.");
-      });
+    const loadMe = () =>
+      api("/api/me")
+        .then((m) => (m.user.role !== "DRIVER" ? router.replace("/passenger") : (setMe(m.user), setUpi(m.user.upiId || ""), setErr(""))))
+        .catch((e) => {
+          if (e instanceof ApiError && (e.status === 401 || e.status === 403)) router.replace("/");
+          else setErr(e instanceof Error ? e.message : "Could not load driver profile.");
+        });
+    loadMe();
+    window.addEventListener("online", loadMe);
+    return () => window.removeEventListener("online", loadMe);
   }, [router]);
 
   async function saveUpi(e: React.FormEvent) {
@@ -38,6 +43,12 @@ export default function Driver() {
     <>
       <TopBar name={me?.name} home="/driver" />
       <main className="page" style={{ maxWidth: 720 }}>
+        {(!online || isConnectionError(error)) && (
+          <div className="banner amber row split" role="status">
+            <span>Network connection lost. Waiting to reconnect...</span>
+            <button type="button" className="btn secondary sm" onClick={reload}>Retry</button>
+          </div>
+        )}
         <h1>Ride requests</h1>
         <p className="muted">Vehicle {me?.vehiclePlate}. New requests appear here automatically.</p>
         {err && <p className="err" role="alert">{err}</p>}

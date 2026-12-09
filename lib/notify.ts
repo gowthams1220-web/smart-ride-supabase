@@ -1,6 +1,8 @@
 import { randomBytes } from "crypto";
 import { prisma } from "./db";
-import { AlertKind, appUrl, buildAlertText } from "./message";
+import { AlertKind, appUrl, buildAlertText, normalizePhoneDigits, smsUrl, toE164, whatsappUrl } from "./message";
+
+export type GatewayResult = { status: "SENT" | "FAILED" | "NOT_CONFIGURED"; detail: string };
 
 export async function latestLocation(rideId: string) {
   const p = await prisma.locationPing.findFirst({ where: { rideId }, orderBy: { at: "desc" } });
@@ -19,36 +21,133 @@ export async function ensureLinks(rideId: string, hours = 12) {
   return prisma.shareLink.findMany({ where: { rideId } });
 }
 
-export async function sendSms(to: string, body: string): Promise<{ status: "SENT" | "FAILED" | "NOT_CONFIGURED"; detail: string }> {
-  const sid = process.env.TWILIO_ACCOUNT_SID, token = process.env.TWILIO_AUTH_TOKEN, from = process.env.TWILIO_FROM;
-  if (!sid || !token || !from) return { status: "NOT_CONFIGURED", detail: "No SMS gateway configured. The live link is still active." };
+async function postTwilio(to: string, from: string, body: string): Promise<GatewayResult> {
+  const sid = process.env.TWILIO_ACCOUNT_SID, token = process.env.TWILIO_AUTH_TOKEN;
+  if (!sid || !token || !from) return { status: "NOT_CONFIGURED", detail: "Twilio credentials not set." };
   try {
     const res = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, {
       method: "POST",
       headers: { Authorization: "Basic " + Buffer.from(`${sid}:${token}`).toString("base64"), "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ To: to, From: from, Body: body }),
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(6000),
     });
     if (!res.ok) return { status: "FAILED", detail: `Gateway error ${res.status}` };
-    return { status: "SENT", detail: "Accepted by SMS gateway" };
+    return { status: "SENT", detail: `Sent to ${to}` };
   } catch (e) { return { status: "FAILED", detail: e instanceof Error ? e.message : "Network error" }; }
 }
 
-/** Notify every trusted contact on two channels: live web link and gateway SMS. Each channel gets its own status row. */
+export async function sendSms(to: string, body: string): Promise<GatewayResult> {
+  const sid = process.env.TWILIO_ACCOUNT_SID, token = process.env.TWILIO_AUTH_TOKEN, from = process.env.TWILIO_FROM;
+  if (!sid || !token || !from) return { status: "NOT_CONFIGURED", detail: `No SMS gateway configured for ${toE164(to)}. Use SMS tap fallback.` };
+  return postTwilio(toE164(to), from, body);
+}
+
+/** Automatically send a WhatsApp alert via Meta WhatsApp Cloud API or Twilio WhatsApp API when configured. */
+export async function sendWhatsapp(to: string, body: string): Promise<GatewayResult> {
+  const waToken = process.env.WHATSAPP_TOKEN, waPhoneId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+  if (waToken && waPhoneId) {
+    try {
+      const recipient = normalizePhoneDigits(to);
+      const res = await fetch(`https://graph.facebook.com/v20.0/${waPhoneId}/messages`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${waToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ messaging_product: "whatsapp", to: recipient, type: "text", text: { preview_url: true, body } }),
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!res.ok) return { status: "FAILED", detail: `WhatsApp Cloud error ${res.status}` };
+      return { status: "SENT", detail: `WhatsApp sent to ${toE164(to)}` };
+    } catch (e) { return { status: "FAILED", detail: e instanceof Error ? e.message : "Network error" }; }
+  }
+
+  const sid = process.env.TWILIO_ACCOUNT_SID, token = process.env.TWILIO_AUTH_TOKEN, waFrom = process.env.TWILIO_WHATSAPP_FROM;
+  if (sid && token && waFrom) {
+    const cleanFrom = waFrom.startsWith("whatsapp:") ? waFrom : `whatsapp:${toE164(waFrom)}`;
+    return postTwilio(`whatsapp:${toE164(to)}`, cleanFrom, body);
+  }
+
+  return { status: "NOT_CONFIGURED", detail: `No WhatsApp gateway configured for ${toE164(to)}. Use WhatsApp tap fallback.` };
+}
+
+async function sendWebhookAlert(payload: Record<string, unknown>): Promise<boolean> {
+  const hook = process.env.ALERT_WEBHOOK_URL;
+  if (!hook) return false;
+  try {
+    const res = await fetch(hook, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(6000),
+    });
+    return res.ok;
+  } catch { return false; }
+}
+
+/**
+ * Notify every trusted contact across three channels (web live link, WhatsApp, and SMS) using
+ * their respective mobile numbers. Falls back to pickup coordinates if no live GPS ping exists yet.
+ */
 export async function alertContacts(rideId: string, type: AlertKind) {
   const ride = await prisma.ride.findUnique({ where: { id: rideId }, include: { passenger: { include: { contacts: true } }, driver: true } });
-  if (!ride) return;
+  if (!ride || ride.passenger.contacts.length === 0) return;
   const links = await ensureLinks(rideId);
-  const loc = await latestLocation(rideId);
-  await Promise.all(ride.passenger.contacts.map(async (c) => {
+  const ping = await latestLocation(rideId);
+  const loc = ping
+    ? { lat: ping.lat, lng: ping.lng, at: ping.at }
+    : { lat: ride.pickupLat, lng: ride.pickupLng, at: ride.startedAt ?? ride.createdAt };
+
+  const contactMessages = ride.passenger.contacts.map((c) => {
     const link = links.find((l) => l.contactId === c.id);
     const url = link ? `${appUrl()}/track/${link.token}` : appUrl();
     const text = buildAlertText(type, {
-      passenger: ride.passenger.name, driverName: ride.driver?.name ?? "Not assigned", driverPhone: ride.driver?.phone ?? "-",
-      plate: ride.driver?.vehiclePlate ?? "-", rideId: ride.id, loc: loc ? { lat: loc.lat, lng: loc.lng, at: loc.at } : null, link: url,
+      passenger: ride.passenger.name,
+      driverName: ride.driver?.name ?? "Not assigned",
+      driverPhone: ride.driver?.phone ?? "-",
+      plate: ride.driver?.vehiclePlate ?? "-",
+      rideId: ride.id,
+      loc,
+      link: url,
     });
-    await prisma.alert.create({ data: { rideId, contactId: c.id, type, channel: "WEB_LINK", status: "LINK_LIVE", detail: url } });
-    const sms = await sendSms(c.phone, text);
-    await prisma.alert.create({ data: { rideId, contactId: c.id, type, channel: "SMS_GATEWAY", status: sms.status, detail: sms.detail } });
+    return {
+      contact: c,
+      phone: toE164(c.phone),
+      url,
+      text,
+      whatsappLink: whatsappUrl(c.phone, text),
+      smsLink: smsUrl([c.phone], text),
+    };
+  });
+
+  const webhookOk = await sendWebhookAlert({
+    type,
+    rideId: ride.id,
+    passenger: ride.passenger.name,
+    driver: ride.driver ? { name: ride.driver.name, phone: ride.driver.phone, plate: ride.driver.vehiclePlate } : null,
+    location: loc,
+    contacts: contactMessages.map((m) => ({
+      name: m.contact.name,
+      phone: m.phone,
+      text: m.text,
+      trackUrl: m.url,
+      whatsappUrl: m.whatsappLink,
+      smsUrl: m.smsLink,
+    })),
+  });
+
+  await Promise.all(contactMessages.map(async (m) => {
+    const [wa, sms] = await Promise.all([sendWhatsapp(m.contact.phone, m.text), sendSms(m.contact.phone, m.text)]);
+    const waResult: GatewayResult = wa.status === "NOT_CONFIGURED" && webhookOk
+      ? { status: "SENT", detail: `Dispatched via webhook for ${m.phone}` }
+      : wa;
+    const smsResult: GatewayResult = sms.status === "NOT_CONFIGURED" && webhookOk
+      ? { status: "SENT", detail: `Dispatched via webhook for ${m.phone}` }
+      : sms;
+
+    await prisma.alert.createMany({
+      data: [
+        { rideId, contactId: m.contact.id, type, channel: "WEB_LINK", status: "LINK_LIVE", detail: m.url },
+        { rideId, contactId: m.contact.id, type, channel: "WHATSAPP", status: waResult.status, detail: waResult.detail },
+        { rideId, contactId: m.contact.id, type, channel: "SMS_GATEWAY", status: smsResult.status, detail: smsResult.detail },
+      ],
+    });
   }));
 }

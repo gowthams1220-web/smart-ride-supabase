@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import TopBar from "@/components/TopBar";
 import FareBreakdown, { FareT } from "@/components/FareBreakdown";
 import UpiPaymentBox from "@/components/UpiPaymentBox";
-import { ApiError, api, inr } from "@/lib/client";
+import { ApiError, api, inr, isConnectionError, useOnline } from "@/lib/client";
 import { PLATFORM_UPI_ID, paymentSummary } from "@/lib/upi";
 
 const MapView = dynamic(() => import("@/components/MapView"), { ssr: false });
@@ -18,25 +18,38 @@ type RideRow = { id: string; status: string; pickupAddress: string; dropAddress:
 type PayOption = "UPI_POSTPAID" | "UPI_PREPAID" | "CASH_POSTPAID";
 
 function PlaceField({ label, value, onPick, onActive, active }: { label: string; value?: Pt; onPick: (p: Pt) => void; onActive: () => void; active: boolean }) {
-  const [q, setQ] = useState(""); const [res, setRes] = useState<{ display_name: string; lat: string; lon: string }[]>([]);
+  const [q, setQ] = useState("");
+  const [res, setRes] = useState<{ display_name: string; lat: string; lon: string }[]>([]);
+  const [searchErr, setSearchErr] = useState("");
   async function search() {
     if (q.trim().length < 3) return;
+    setSearchErr("");
     try {
-      const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=5&countrycodes=in&q=${encodeURIComponent(q)}`);
-      setRes(await r.json());
-    } catch { setRes([]); }
+      const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=5&countrycodes=in&q=${encodeURIComponent(q)}`, {
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!r.ok) throw new Error(`Search unavailable (${r.status})`);
+      const rows = await r.json();
+      const list = Array.isArray(rows) ? rows : [];
+      setRes(list);
+      if (list.length === 0) setSearchErr("No places found. Try another search or tap the map.");
+    } catch {
+      setRes([]);
+      setSearchErr("Place search unavailable (check internet or tap the map instead).");
+    }
   }
   return (
     <div>
       <label>{label}</label>
       <div className="row" style={{ flexWrap: "nowrap" }}>
-        <input value={q || value?.address || ""} onFocus={onActive} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), search())} placeholder="Search a place or tap the map" aria-label={label} />
+        <input value={q || value?.address || ""} onFocus={onActive} onChange={(e) => { setQ(e.target.value); setSearchErr(""); }} onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), search())} placeholder="Search a place or tap the map" aria-label={label} />
         <button type="button" className="btn secondary" onClick={search}>Search</button>
       </div>
       {active && <small>Tap the map to drop a pin for this field.</small>}
+      {searchErr && <small style={{ color: "var(--danger)" }}>{searchErr}</small>}
       {res.length > 0 && (
         <div className="results">
-          {res.map((r, i) => <button key={i} type="button" onClick={() => { onPick({ lat: +r.lat, lng: +r.lon, address: r.display_name }); setQ(""); setRes([]); }}>{r.display_name}</button>)}
+          {res.map((r, i) => <button key={i} type="button" onClick={() => { onPick({ lat: +r.lat, lng: +r.lon, address: r.display_name }); setQ(""); setRes([]); setSearchErr(""); }}>{r.display_name}</button>)}
         </div>
       )}
     </div>
@@ -45,13 +58,15 @@ function PlaceField({ label, value, onPick, onActive, active }: { label: string;
 
 export default function Passenger() {
   const router = useRouter();
+  const online = useOnline();
   const [me, setMe] = useState<{ name: string } | null>(null);
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [rides, setRides] = useState<RideRow[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [pickup, setPickup] = useState<Pt>(); const [drop, setDrop] = useState<Pt>();
   const [active, setActive] = useState<"pickup" | "drop">("pickup");
-  const [est, setEst] = useState<Est | null>(null); const [vehicle, setVehicle] = useState("MINI");
+  const [est, setEst] = useState<Est | null>(null); const [estErr, setEstErr] = useState(""); const [estNonce, setEstNonce] = useState(0);
+  const [vehicle, setVehicle] = useState("MINI");
   const [payOption, setPayOption] = useState<PayOption>("UPI_POSTPAID");
   const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
   const [cn, setCn] = useState(""); const [cp, setCp] = useState("");
@@ -60,28 +75,52 @@ export default function Passenger() {
     try {
       const [m, r] = await Promise.all([api("/api/me"), api<RideRow[]>("/api/rides")]);
       if (m.user.role !== "PASSENGER") return router.replace("/driver");
-      setMe(m.user); setContacts(m.contacts); setRides(r); setLoaded(true);
+      setMe(m.user); setContacts(m.contacts); setRides(r); setLoaded(true); setErr("");
     } catch (e) {
       if (e instanceof ApiError && (e.status === 401 || e.status === 403)) return router.replace("/");
       setErr(e instanceof Error ? e.message : "Could not load your dashboard.");
     }
   }, [router]);
   useEffect(() => { refresh(); }, [refresh]);
+  useEffect(() => {
+    const onOnline = () => { refresh(); if (pickup && drop && !est) setEstNonce((n) => n + 1); };
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [refresh, pickup, drop, est]);
 
   useEffect(() => {
-    setEst(null);
+    setEst(null); setEstErr("");
     if (!pickup || !drop) return;
-    api("/api/fare/estimate", "POST", { pickup, drop }).then(setEst).catch((e) => setErr(e.message));
-  }, [pickup, drop]);
+    let cancelled = false;
+    api("/api/fare/estimate", "POST", { pickup, drop })
+      .then((d) => { if (!cancelled) { setEst(d); setEstErr(""); } })
+      .catch((e) => { if (!cancelled) setEstErr(e instanceof Error ? e.message : "Could not calculate fare estimate."); });
+    return () => { cancelled = true; };
+  }, [pickup, drop, estNonce]);
 
-  async function pin(lat: number, lng: number) {
-    let address = `Pinned location (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
-    try { const r = await (await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}`)).json(); if (r.display_name) address = r.display_name; } catch {}
-    const p = { lat, lng, address };
-    if (active === "pickup") { setPickup(p); setActive("drop"); } else setDrop(p);
+  function pin(lat: number, lng: number) {
+    const slot = active;
+    const fallbackAddr = `Pinned location (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+    const p = { lat, lng, address: fallbackAddr };
+    if (slot === "pickup") { setPickup(p); setActive("drop"); } else setDrop(p);
+
+    fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}`, { signal: AbortSignal.timeout(3000) })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((r) => {
+        if (!r?.display_name) return;
+        const enriched = { lat, lng, address: String(r.display_name) };
+        if (slot === "pickup") setPickup((cur) => (cur && cur.lat === lat && cur.lng === lng ? enriched : cur));
+        else setDrop((cur) => (cur && cur.lat === lat && cur.lng === lng ? enriched : cur));
+      })
+      .catch(() => {});
   }
   function useMyLocation() {
-    navigator.geolocation.getCurrentPosition((p) => { setActive("pickup"); pin(p.coords.latitude, p.coords.longitude); }, () => setErr("Location permission denied. Search or tap the map instead."));
+    if (!("geolocation" in navigator)) { setErr("Location unavailable in this browser. Search or tap the map instead."); return; }
+    navigator.geolocation.getCurrentPosition(
+      (p) => { setErr(""); setActive("pickup"); pin(p.coords.latitude, p.coords.longitude); },
+      () => setErr("Location permission denied. Search or tap the map instead."),
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 },
+    );
   }
   async function addContact(e: React.FormEvent) {
     e.preventDefault(); setErr("");
@@ -112,6 +151,12 @@ export default function Passenger() {
     <>
       <TopBar name={me?.name} home="/passenger" />
       <main className="page">
+        {!online && (
+          <div className="banner amber row split" role="status">
+            <span>Network connection lost. Waiting to reconnect...</span>
+            <button type="button" className="btn secondary sm" onClick={() => { refresh(); if (pickup && drop) setEstNonce((n) => n + 1); }}>Retry</button>
+          </div>
+        )}
         {liveRide && (
           <div className="banner amber row split">
             <span>You have a ride in progress ({liveRide.status}).</span>
@@ -174,7 +219,23 @@ export default function Passenger() {
                 )}
                 {contacts.length === 0 && <p className="err">Add a trusted contact below before booking.</p>}
               </div>
-            ) : <div className="card"><p className="muted">Choose pickup and drop to see an itemised fare before you book.</p>{err && <p className="err">{err}</p>}</div>}
+            ) : (
+              <div className="card">
+                <p className="muted">Choose pickup and drop to see an itemised fare before you book.</p>
+                {estErr && (
+                  <div className="row">
+                    <p className="err" style={{ margin: 0 }}>{estErr}</p>
+                    {pickup && drop && <button type="button" className="btn secondary sm" onClick={() => setEstNonce((n) => n + 1)}>Retry</button>}
+                  </div>
+                )}
+                {err && !estErr && (
+                  <div className="row">
+                    <p className="err" style={{ margin: 0 }}>{err}</p>
+                    {isConnectionError({ message: err }) || !loaded ? <button type="button" className="btn secondary sm" onClick={refresh}>Retry</button> : null}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="card warn">
               <h2>Trusted contacts ({contacts.length}/5)</h2>

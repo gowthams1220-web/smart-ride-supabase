@@ -13,25 +13,39 @@ export type AlertCtx = {
 
 const t = (d: Date) => d.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata" });
 
+/** Strip formatting and return country-prefixed digits (defaults 10-digit numbers to India 91). */
+export function normalizePhoneDigits(phone: string): string {
+  const digits = phone.replace(/\D/g, "").replace(/^0+/, "");
+  return digits.length === 10 ? `91${digits}` : digits;
+}
+
+/** Return E.164 phone number (+<digits>) for gateway APIs and device messaging links. */
+export function toE164(phone: string): string {
+  const digits = normalizePhoneDigits(phone);
+  return digits ? `+${digits}` : phone.trim();
+}
+
 export function buildAlertText(kind: AlertKind, c: AlertCtx): string {
-  const loc = c.loc ? `Location ${c.loc.lat.toFixed(5)},${c.loc.lng.toFixed(5)} at ${t(c.loc.at)} (${mapsLink(c.loc.lat, c.loc.lng)})` : "Location not available yet";
+  const loc = c.loc
+    ? `Location ${c.loc.lat.toFixed(5)},${c.loc.lng.toFixed(5)} at ${t(c.loc.at)} (${mapsLink(c.loc.lat, c.loc.lng)})`
+    : "Location not available yet";
   const ride = `Driver ${c.driverName} ${c.driverPhone}, vehicle ${c.plate}, ride ${c.rideId}.`;
   switch (kind) {
     case "SOS": return `SMART RIDE SOS: ${c.passenger} pressed SOS and may need help. ${ride} ${loc}. Live tracking and any map app: ${c.link}`;
     case "SOS_CANCELLED": return `Smart Ride: ${c.passenger} cancelled the SOS on ride ${c.rideId}. If you already contacted emergency services, please tell them the situation changed.`;
     case "DEVIATION": return `Smart Ride notice: ${c.passenger}'s cab went off the planned route and ${c.passenger} has not confirmed they are safe. This is a possible risk, not a confirmed emergency. Try calling them. ${ride} ${loc}. Live: ${c.link}`;
     case "DEVIATION_CLEARED": return `Smart Ride: ${c.passenger} confirmed they are safe on ride ${c.rideId}. The route deviation alert is cleared.`;
-    case "SHARE": return `${c.passenger} shared their live Smart Ride location with you. ${ride}${c.loc ? ` ${loc}.` : ""} Live tracking & any map app: ${c.link}`;
+    case "SHARE": return `${c.passenger} started a Smart Ride trip and shared live location with you. ${ride} ${loc}. Live tracking & any map app: ${c.link}`;
   }
 }
 
 export function smsUrl(phones: string[], text: string): string {
-  return `sms:${phones.join(",")}?&body=${encodeURIComponent(text)}`;
+  const list = phones.map((p) => toE164(p)).join(",");
+  return `sms:${list}?body=${encodeURIComponent(text)}`;
 }
 
 export function whatsappUrl(phone: string, text: string): string {
-  const raw = phone.replace(/\D/g, "");
-  const digits = raw.length === 10 ? `91${raw}` : raw;
+  const digits = normalizePhoneDigits(phone);
   return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
 }
 

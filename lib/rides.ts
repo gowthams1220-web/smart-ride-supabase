@@ -87,7 +87,6 @@ export async function transition(rideId: string, to: string, actor: { id: string
 
 /** Full view for the passenger / driver screens. */
 export async function rideView(rideId: string) {
-  await tick(rideId);
   const ride = await prisma.ride.findUnique({
     where: { id: rideId },
     include: {
@@ -98,10 +97,18 @@ export async function rideView(rideId: string) {
     },
   });
   if (!ride) return null;
+  if (ride.status === "STARTED" && ride.deviationState === "PASSENGER_PROMPTED" && ride.promptedAt && Date.now() - ride.promptedAt.getTime() > PROMPT_TIMEOUT_S() * 1000) {
+    const r = await prisma.ride.updateMany({ where: { id: rideId, deviationState: "PASSENGER_PROMPTED" }, data: { deviationState: "CONTACTS_ALERTED", contactsAlertedAt: new Date() } });
+    if (r.count) {
+      await audit(rideId, "system", "NO_RESPONSE_CONTACTS_ALERTED", { timeoutS: PROMPT_TIMEOUT_S() });
+      await alertContacts(rideId, "DEVIATION");
+      ride.deviationState = "CONTACTS_ALERTED";
+    }
+  }
   const [driverPing, passengerPing, alerts, trail] = await Promise.all([
     prisma.locationPing.findFirst({ where: { rideId, source: "DRIVER" }, orderBy: { at: "desc" } }),
     prisma.locationPing.findFirst({ where: { rideId, source: "PASSENGER" }, orderBy: { at: "desc" } }),
-    prisma.alert.findMany({ where: { rideId }, orderBy: { createdAt: "desc" }, take: 40, include: { contact: { select: { name: true } } } }),
+    prisma.alert.findMany({ where: { rideId }, orderBy: { createdAt: "desc" }, take: 60, include: { contact: { select: { name: true, phone: true } } } }),
     prisma.locationPing.findMany({ where: { rideId, source: "DRIVER" }, orderBy: { at: "desc" }, take: 40, select: { lat: true, lng: true, at: true } }),
   ]);
   return {
