@@ -5,8 +5,8 @@ const PW = process.env.SEED_PASSWORD || "smartride123";
 
 async function main() {
   const drivers = [
-    { email: "driver1@smartride.demo", phone: "+919000000001", name: "Ravi Kumar", vehicleModel: "Maruti Swift Dzire", vehicleColor: "White", vehiclePlate: "TN63 AB 1234" },
-    { email: "driver2@smartride.demo", phone: "+919000000002", name: "Meena Devi", vehicleModel: "Toyota Etios", vehicleColor: "Silver", vehiclePlate: "TN63 CD 5678" },
+    { email: "driver1@smartride.demo", phone: "+919000000001", name: "Ravi Kumar", vehicleModel: "Maruti Swift Dzire", vehicleColor: "White", vehiclePlate: "TN63 AB 1234", upiId: "ravi.driver@okaxis" },
+    { email: "driver2@smartride.demo", phone: "+919000000002", name: "Meena Devi", vehicleModel: "Toyota Etios", vehicleColor: "Silver", vehiclePlate: "TN63 CD 5678", upiId: "meena.driver@okicici" },
   ];
   for (const d of drivers) await prisma.user.upsert({ where: { email: d.email }, update: { passwordHash: hashPassword(PW) }, create: { ...d, role: "DRIVER", passwordHash: hashPassword(PW) } });
 

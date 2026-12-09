@@ -12,6 +12,7 @@ CREATE TABLE "User" (
   "vehicleModel" TEXT,
   "vehicleColor" TEXT,
   "vehiclePlate" TEXT,
+  "upiId" TEXT,
   "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT "User_pkey" PRIMARY KEY ("id")
 );
@@ -47,6 +48,12 @@ CREATE TABLE "Ride" (
   "waitingSeconds" INTEGER NOT NULL DEFAULT 0,
   "startOtp" TEXT,
   "otpAttempts" INTEGER NOT NULL DEFAULT 0,
+  "paymentMethod" TEXT NOT NULL DEFAULT 'UPI' CHECK ("paymentMethod" IN ('UPI', 'CASH')),
+  "paymentTiming" TEXT NOT NULL DEFAULT 'POSTPAID' CHECK ("paymentTiming" IN ('PREPAID', 'POSTPAID')),
+  "paymentStatus" TEXT NOT NULL DEFAULT 'PENDING' CHECK ("paymentStatus" IN ('PENDING', 'PAID', 'REFUND_DUE', 'REFUNDED')),
+  "paidAmount" NUMERIC(10, 2),
+  "paidAt" TIMESTAMPTZ(3),
+  "upiRef" TEXT,
   "deviationState" TEXT NOT NULL DEFAULT 'ON_ROUTE',
   "devSince" TIMESTAMP(3),
   "devStartDestM" DOUBLE PRECISION,

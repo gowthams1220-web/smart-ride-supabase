@@ -10,8 +10,8 @@ export async function GET() {
   try {
     await prisma.$queryRaw`SELECT 1`;
     try {
-      await prisma.user.findFirst({ select: { email: true, passwordHash: true } });
-      await prisma.ride.findFirst({ select: { startOtp: true } });
+      await prisma.user.findFirst({ select: { email: true, passwordHash: true, upiId: true } });
+      await prisma.ride.findFirst({ select: { startOtp: true, paymentTiming: true, paymentStatus: true } });
       out.db = "connected, tables up to date";
       out.users = await prisma.user.count();
       out.ok = true;

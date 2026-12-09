@@ -6,8 +6,10 @@ import TopBar from "@/components/TopBar";
 import HoldButton from "@/components/HoldButton";
 import FareBreakdown, { FareT } from "@/components/FareBreakdown";
 import MapAppLinks from "@/components/MapAppLinks";
-import { ApiError, ago, api, useOnline, usePinger, usePoll } from "@/lib/client";
+import UpiPaymentBox from "@/components/UpiPaymentBox";
+import { ApiError, ago, api, inr, useOnline, usePinger, usePoll } from "@/lib/client";
 import { buildAlertText, buildOfflineSms, smsUrl, whatsappUrl } from "@/lib/message";
+import { PLATFORM_UPI_ID, paymentSummary } from "@/lib/upi";
 
 const MapView = dynamic(() => import("@/components/MapView"), { ssr: false });
 type P = { lat: number; lng: number; accuracy: number | null; at: string };
@@ -17,8 +19,9 @@ type View = {
     id: string; status: string; startOtp: string | null; sosState: string; deviationState: string; promptedAt: string | null; devScore: number | null; passengerId: string;
     pickupAddress: string; dropAddress: string; pickupLat: number; pickupLng: number; dropLat: number; dropLng: number;
     routeJson: [number, number][]; altRoutesJson: [number, number][][]; estimateJson: FareT; finalJson: FareT | null;
+    paymentMethod?: string; paymentTiming?: string; paymentStatus?: string; paidAmount?: number | null; paidAt?: string | null; upiRef?: string | null;
     passenger: { name: string; phone: string | null };
-    driver: { name: string; phone: string | null; vehicleModel: string | null; vehicleColor: string | null; vehiclePlate: string | null } | null;
+    driver: { name: string; phone: string | null; vehicleModel: string | null; vehicleColor: string | null; vehiclePlate: string | null; upiId?: string | null } | null;
     links: { id: string; token: string; lastViewedAt: string | null; contact: { id: string; name: string; phone: string } }[];
     escalations: { id: string; service: string; status: string; message: string; createdAt: string }[];
   };
@@ -34,7 +37,7 @@ export default function RidePage({ params }: { params: { id: string } }) {
   const { data, error, reload } = usePoll<View>(`/api/rides/${params.id}`, 3000);
   const online = useOnline();
   const [now, setNow] = useState(Date.now());
-  const [copied, setCopied] = useState(""); const [msg, setMsg] = useState(""); const [shareNotice, setShareNotice] = useState(""); const [pendingSos, setPendingSos] = useState(false);
+  const [copied, setCopied] = useState(""); const [msg, setMsg] = useState(""); const [shareNotice, setShareNotice] = useState(""); const [pendingSos, setPendingSos] = useState(false); const [payBusy, setPayBusy] = useState(false);
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
 
   const ride = data?.ride;
@@ -66,6 +69,7 @@ export default function RidePage({ params }: { params: { id: string } }) {
   const smsBody = buildOfflineSms({ passenger: ride.passenger.name, driverName: ride.driver?.name ?? "unknown", driverPhone: ride.driver?.phone ?? "-", plate: ride.driver?.vehiclePlate ?? "-", rideId: ride.id, lat: best?.lat, lng: best?.lng, at: best?.at });
   const smsHref = (nums: string[]) => `sms:${nums.join(",")}?&body=${encodeURIComponent(smsBody)}`;
   const contacts = ride.links.map((l) => l.contact);
+  const pay = paymentSummary(ride);
 
   const prompt = ride.deviationState === "PASSENGER_PROMPTED" && ride.promptedAt;
   const left = prompt ? Math.max(0, data.promptTimeoutS - Math.round((now - new Date(ride.promptedAt!).getTime()) / 1000)) : 0;
@@ -120,6 +124,57 @@ export default function RidePage({ params }: { params: { id: string } }) {
             <div className="card">
               <h2>{ride.finalJson ? "Final fare" : "Fare estimate"}</h2>
               <FareBreakdown fare={ride.finalJson ?? ride.estimateJson} estimate={ride.estimateJson} />
+            </div>
+            <div className="card">
+              <div className="row split">
+                <h2 style={{ margin: 0 }}>Payment</h2>
+                <span className={`chip ${pay.status === "PAID" || (pay.timing === "PREPAID" && pay.balanceDue === 0 && ride.status !== "CANCELLED") ? "ok" : pay.status === "REFUND_DUE" ? "mid" : ""}`}>{pay.label}</span>
+              </div>
+              {pay.timing === "PREPAID" && pay.paid > 0 && (
+                <p style={{ margin: ".5rem 0 0" }}>
+                  Previously paid upfront via UPI: <strong>{inr(pay.paid)}</strong>
+                  {ride.upiRef ? <> (Ref <code>{ride.upiRef}</code>)</> : null}
+                </p>
+              )}
+              {ride.status === "CANCELLED" && pay.refundDue > 0 && (
+                <p className="err" style={{ margin: ".5rem 0 0" }}>Refund due: {inr(pay.refundDue)} (prepaid UPI ride cancelled).</p>
+              )}
+              {ride.status === "COMPLETED" && pay.refundDue > 0 && (
+                <p className="muted" style={{ margin: ".5rem 0 0" }}>Final fare is {inr(pay.refundDue)} lower than your prepaid amount (refund due).</p>
+              )}
+              {ride.status === "COMPLETED" && pay.balanceDue > 0 && (
+                <>
+                  {pay.timing === "PREPAID" && (
+                    <p style={{ margin: ".45rem 0 0" }}>Additional balance due after trip: <strong>{inr(pay.balanceDue)}</strong></p>
+                  )}
+                  <UpiPaymentBox
+                    amount={pay.balanceDue}
+                    upiId={ride.driver?.upiId || PLATFORM_UPI_ID}
+                    payeeName={ride.driver?.name || "Smart Ride"}
+                    note={`Smart Ride trip ${ride.id}`}
+                    refId={ride.id}
+                    confirmLabel={`Confirm UPI payment (${inr(pay.balanceDue)})`}
+                    busy={payBusy}
+                    onConfirm={async (upiRef) => {
+                      setPayBusy(true);
+                      try { await call(`/api/rides/${ride.id}/payment`, "POST", { action: "PAY", method: "UPI", upiRef }); }
+                      finally { setPayBusy(false); }
+                    }}
+                  />
+                </>
+              )}
+              {ride.status === "COMPLETED" && pay.balanceDue === 0 && pay.paid > 0 && (
+                <p style={{ margin: ".45rem 0 0", color: "var(--ok)" }}>
+                  <strong>Paid in full ({inr(pay.paid)})</strong>{ride.upiRef ? <> · Ref <code>{ride.upiRef}</code></> : null}.
+                </p>
+              )}
+              {ride.status !== "COMPLETED" && ride.status !== "CANCELLED" && pay.balanceDue > 0 && (
+                <small style={{ marginTop: ".45rem" }}>
+                  {pay.method === "UPI"
+                    ? `Pay after ride via UPI: once the trip finishes, you can pay the final fare to ${ride.driver?.upiId || "the driver's UPI ID"}.`
+                    : "Cash pay after ride: settle the final fare directly with the driver at drop-off."}
+                </small>
+              )}
             </div>
           </section>
 

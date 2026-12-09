@@ -18,6 +18,7 @@ model User {
   vehicleModel String?
   vehicleColor String?
   vehiclePlate String?
+  upiId        String?
   createdAt    DateTime         @default(now())
   contacts     TrustedContact[]
   passengerRides Ride[]         @relation("Passenger")
@@ -58,6 +59,14 @@ model Ride {
   waitingSeconds  Int       @default(0)
   startOtp        String? // 4-digit code the passenger tells the driver to start the trip
   otpAttempts     Int       @default(0)
+
+  // UPI / payment fields
+  paymentMethod   String    @default("UPI") // UPI | CASH
+  paymentTiming   String    @default("POSTPAID") // PREPAID | POSTPAID
+  paymentStatus   String    @default("PENDING") // PENDING | PAID | REFUND_DUE | REFUNDED
+  paidAmount      Decimal?  @db.Decimal(10, 2)
+  paidAt          DateTime? @db.Timestamptz(3)
+  upiRef          String?
 
   // deviation state machine
   deviationState  String    @default("ON_ROUTE") // ON_ROUTE|SUSPECTED|PASSENGER_PROMPTED|CONTACTS_ALERTED

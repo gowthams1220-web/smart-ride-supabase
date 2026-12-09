@@ -3,12 +3,13 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import TopBar from "@/components/TopBar";
-import { api, ago, usePinger, usePoll } from "@/lib/client";
+import { api, ago, inr, usePinger, usePoll } from "@/lib/client";
 import { detourDirection, distToPolyline, haversine, moveMeters, moveToward, LatLng } from "@/lib/geo";
+import { paymentSummary } from "@/lib/upi";
 
 const MapView = dynamic(() => import("@/components/MapView"), { ssr: false });
 type V = {
-  ride: { id: string; status: string; deviationState: string; devScore: number | null; sosState: string; pickupLat: number; pickupLng: number; dropLat: number; dropLng: number; routeJson: LatLng[]; altRoutesJson: LatLng[][]; passenger: { name: string; phone: string | null }; driver?: { name: string } | null };
+  ride: { id: string; status: string; deviationState: string; devScore: number | null; sosState: string; pickupLat: number; pickupLng: number; dropLat: number; dropLng: number; routeJson: LatLng[]; altRoutesJson: LatLng[][]; estimateJson?: { total: number }; finalJson?: { total: number } | null; paymentMethod?: string; paymentTiming?: string; paymentStatus?: string; paidAmount?: number | null; upiRef?: string | null; passenger: { name: string; phone: string | null }; driver?: { name: string } | null };
   driverPing: { lat: number; lng: number; at: string } | null;
 };
 const NEXT: Record<string, { to: string; label: string }> = { ACCEPTED: { to: "ARRIVED", label: "I have arrived at pickup" }, ARRIVED: { to: "STARTED", label: "Start trip" }, STARTED: { to: "COMPLETED", label: "Complete trip" } };
@@ -16,6 +17,7 @@ const NEXT: Record<string, { to: string; label: string }> = { ACCEPTED: { to: "A
 export default function DriverRide({ params }: { params: { id: string } }) {
   const { data, reload } = usePoll<V>(`/api/rides/${params.id}`, 2500);
   const [err, setErr] = useState("");
+  const [payBusy, setPayBusy] = useState(false);
   const [otp, setOtp] = useState("");
   const [source, setSource] = useState<"SIM" | "GPS">("SIM");
   const [running, setRunning] = useState(false);
@@ -82,6 +84,14 @@ export default function DriverRide({ params }: { params: { id: string } }) {
   if (!ride) return <><TopBar home="/driver" /><main className="page"><p>Loading</p></main></>;
   const pos: LatLng | null = simPos ?? (data?.driverPing ? [data.driverPing.lat, data.driverPing.lng] : null);
   const next = NEXT[ride.status];
+  const pay = paymentSummary(ride);
+
+  async function settlePayment(action: "CONFIRM_RECEIVED" | "MARK_REFUNDED") {
+    setErr(""); setPayBusy(true);
+    try { await api(`/api/rides/${params.id}/payment`, "POST", { action, method: pay.method }); reload(); }
+    catch (e) { setErr((e as Error).message); }
+    finally { setPayBusy(false); }
+  }
 
   return (
     <>
@@ -139,6 +149,34 @@ export default function DriverRide({ params }: { params: { id: string } }) {
                 ) : <small style={{ marginTop: ".6rem" }}>Keep this page open and the screen on. Your phone&apos;s GPS is sent every 3 seconds.</small>}
               </div>
             )}
+            <div className="card">
+              <div className="row split">
+                <h2 style={{ margin: 0 }}>Payment</h2>
+                <span className={`chip ${pay.status === "PAID" || (pay.timing === "PREPAID" && pay.balanceDue === 0 && ride.status !== "CANCELLED") ? "ok" : pay.status === "REFUND_DUE" ? "mid" : ""}`}>{pay.label}</span>
+              </div>
+              {pay.timing === "PREPAID" && pay.paid > 0 && (
+                <p style={{ margin: ".45rem 0 0" }}>Previously paid upfront via UPI: <strong>{inr(pay.paid)}</strong>{ride.upiRef ? <> (Ref <code>{ride.upiRef}</code>)</> : null}</p>
+              )}
+              {ride.status === "COMPLETED" && pay.balanceDue > 0 && (
+                <>
+                  <p style={{ margin: ".45rem 0" }}>Balance to collect ({pay.method}): <strong>{inr(pay.balanceDue)}</strong></p>
+                  <button type="button" className="btn" disabled={payBusy} onClick={() => settlePayment("CONFIRM_RECEIVED")}>
+                    {payBusy ? "Saving..." : `Confirm ${pay.method} payment received`}
+                  </button>
+                </>
+              )}
+              {ride.status === "COMPLETED" && pay.balanceDue === 0 && pay.paid > 0 && (
+                <small style={{ color: "var(--ok)", marginTop: ".35rem" }}>Settled ({inr(pay.paid)}).</small>
+              )}
+              {ride.status === "CANCELLED" && pay.refundDue > 0 && (
+                <>
+                  <p className="err" style={{ margin: ".45rem 0" }}>Prepaid ride cancelled — refund due: {inr(pay.refundDue)}</p>
+                  <button type="button" className="btn secondary sm" disabled={payBusy} onClick={() => settlePayment("MARK_REFUNDED")}>
+                    Mark refund settled
+                  </button>
+                </>
+              )}
+            </div>
             <div className="card">
               <h2>Route monitor</h2>
               <p style={{ margin: 0 }}>State: <strong>{ride.deviationState.replace("_", " ")}</strong>{ride.devScore != null && <> (risk score {ride.devScore})</>}</p>

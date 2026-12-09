@@ -6,7 +6,7 @@ import { api } from "@/lib/client";
 export default function Home() {
   const router = useRouter();
   const [mode, setMode] = useState<"login" | "signup">("login");
-  const [f, setF] = useState({ email: "", password: "", name: "", role: "PASSENGER", vehicleModel: "", vehicleColor: "", vehiclePlate: "" });
+  const [f, setF] = useState({ email: "", password: "", name: "", role: "PASSENGER", vehicleModel: "", vehicleColor: "", vehiclePlate: "", upiId: "" });
   const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
   const set = (k: string, v: string) => setF((s) => ({ ...s, [k]: v }));
 
@@ -42,6 +42,7 @@ export default function Home() {
             <input id="plate" placeholder="TN63 AB 1234" value={f.vehiclePlate} onChange={(e) => set("vehiclePlate", e.target.value)} required />
             <label htmlFor="vm">Vehicle model</label><input id="vm" value={f.vehicleModel} onChange={(e) => set("vehicleModel", e.target.value)} />
             <label htmlFor="vc">Vehicle colour</label><input id="vc" value={f.vehicleColor} onChange={(e) => set("vehicleColor", e.target.value)} />
+            <label htmlFor="upi">UPI ID (optional, for payments)</label><input id="upi" placeholder="driver@okaxis" value={f.upiId} onChange={(e) => set("upiId", e.target.value)} />
           </>)}
         </>)}
         {err && <p className="err" role="alert">{err}</p>}

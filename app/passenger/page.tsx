@@ -5,14 +5,17 @@ import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import TopBar from "@/components/TopBar";
 import FareBreakdown, { FareT } from "@/components/FareBreakdown";
+import UpiPaymentBox from "@/components/UpiPaymentBox";
 import { ApiError, api, inr } from "@/lib/client";
+import { PLATFORM_UPI_ID, paymentSummary } from "@/lib/upi";
 
 const MapView = dynamic(() => import("@/components/MapView"), { ssr: false });
 
 type Pt = { lat: number; lng: number; address: string };
 type Est = { distanceKm: number; durationMin: number; routes: [number, number][][]; fallback: boolean; fares: Record<string, FareT> };
 type Contact = { id: string; name: string; phone: string };
-type RideRow = { id: string; status: string; pickupAddress: string; dropAddress: string; createdAt: string };
+type RideRow = { id: string; status: string; pickupAddress: string; dropAddress: string; createdAt: string; estimateJson?: { total: number }; finalJson?: { total: number } | null; paymentMethod?: string; paymentTiming?: string; paymentStatus?: string; paidAmount?: number | null };
+type PayOption = "UPI_POSTPAID" | "UPI_PREPAID" | "CASH_POSTPAID";
 
 function PlaceField({ label, value, onPick, onActive, active }: { label: string; value?: Pt; onPick: (p: Pt) => void; onActive: () => void; active: boolean }) {
   const [q, setQ] = useState(""); const [res, setRes] = useState<{ display_name: string; lat: string; lon: string }[]>([]);
@@ -49,6 +52,7 @@ export default function Passenger() {
   const [pickup, setPickup] = useState<Pt>(); const [drop, setDrop] = useState<Pt>();
   const [active, setActive] = useState<"pickup" | "drop">("pickup");
   const [est, setEst] = useState<Est | null>(null); const [vehicle, setVehicle] = useState("MINI");
+  const [payOption, setPayOption] = useState<PayOption>("UPI_POSTPAID");
   const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
   const [cn, setCn] = useState(""); const [cp, setCp] = useState("");
 
@@ -83,9 +87,15 @@ export default function Passenger() {
     e.preventDefault(); setErr("");
     try { await api("/api/contacts", "POST", { name: cn, phone: cp }); setCn(""); setCp(""); refresh(); } catch (e) { setErr((e as Error).message); }
   }
-  async function book() {
+  async function book(pay?: { paymentMethod: "UPI" | "CASH"; paymentTiming: "PREPAID" | "POSTPAID"; prepaidConfirmed?: boolean; upiRef?: string }) {
     setErr(""); setBusy(true);
-    try { const r = await api("/api/rides", "POST", { pickup, drop, vehicleType: vehicle }); router.push(`/ride/${r.id}`); }
+    try {
+      const r = await api("/api/rides", "POST", {
+        pickup, drop, vehicleType: vehicle,
+        ...(pay ?? { paymentMethod: payOption === "CASH_POSTPAID" ? "CASH" : "UPI", paymentTiming: payOption === "UPI_PREPAID" ? "PREPAID" : "POSTPAID" }),
+      });
+      router.push(`/ride/${r.id}`);
+    }
     catch (e) { setErr((e as Error).message); setBusy(false); }
   }
   async function cancelRide(id: string) {
@@ -134,8 +144,34 @@ export default function Passenger() {
                 <h2 style={{ marginTop: "1rem" }}>How this fare is calculated</h2>
                 <FareBreakdown fare={est.fares[vehicle]} />
                 <small>The final fare uses the distance actually driven and any waiting time. You will see both side by side after the ride.</small>
+                <h2 style={{ marginTop: "1rem" }}>Payment method</h2>
+                <button type="button" className="vehicle" aria-pressed={payOption === "UPI_PREPAID"} onClick={() => setPayOption("UPI_PREPAID")}>
+                  <span><strong>UPI — Pay before ride</strong><small>Previously paid upfront before trip starts</small></span>
+                  <strong>{inr(est.fares[vehicle].total)}</strong>
+                </button>
+                <button type="button" className="vehicle" aria-pressed={payOption === "UPI_POSTPAID"} onClick={() => setPayOption("UPI_POSTPAID")}>
+                  <span><strong>UPI — Pay after ride</strong><small>Pay final fare via any UPI app once ride ends</small></span>
+                  <span>After ride</span>
+                </button>
+                <button type="button" className="vehicle" aria-pressed={payOption === "CASH_POSTPAID"} onClick={() => setPayOption("CASH_POSTPAID")}>
+                  <span><strong>Cash — Pay after ride</strong><small>Pay driver in cash when trip ends</small></span>
+                  <span>Cash</span>
+                </button>
                 {err && <p className="err" role="alert">{err}</p>}
-                <button className="btn" style={{ marginTop: ".8rem" }} disabled={busy || !!liveRide} onClick={book}>Book {vehicle[0] + vehicle.slice(1).toLowerCase()}</button>
+                {payOption === "UPI_PREPAID" ? (
+                  <UpiPaymentBox
+                    amount={est.fares[vehicle].total}
+                    upiId={PLATFORM_UPI_ID}
+                    payeeName="Smart Ride"
+                    note="Smart Ride upfront cab fare"
+                    confirmLabel={`I paid ${inr(est.fares[vehicle].total)} via UPI — Book ride`}
+                    disabled={!!liveRide || contacts.length === 0}
+                    busy={busy}
+                    onConfirm={(upiRef) => book({ paymentMethod: "UPI", paymentTiming: "PREPAID", prepaidConfirmed: true, upiRef })}
+                  />
+                ) : (
+                  <button className="btn" style={{ marginTop: ".8rem" }} disabled={busy || !!liveRide || contacts.length === 0} onClick={() => book()}>Book {vehicle[0] + vehicle.slice(1).toLowerCase()}</button>
+                )}
                 {contacts.length === 0 && <p className="err">Add a trusted contact below before booking.</p>}
               </div>
             ) : <div className="card"><p className="muted">Choose pickup and drop to see an itemised fare before you book.</p>{err && <p className="err">{err}</p>}</div>}
@@ -157,7 +193,16 @@ export default function Passenger() {
             <div className="card">
               <h2>Your rides</h2>
               {!loaded ? <p className="muted">Loading rides...</p> : rides.length === 0 ? <p className="muted">No rides yet.</p> : (
-                <ul className="list">{rides.map((r) => <li key={r.id}><Link href={`/ride/${r.id}`}>{r.pickupAddress.split(",")[0]} to {r.dropAddress.split(",")[0]}</Link> <span className="chip">{r.status}</span></li>)}</ul>
+                <ul className="list">{rides.map((r) => {
+                  const pay = paymentSummary(r);
+                  return (
+                    <li key={r.id}>
+                      <Link href={`/ride/${r.id}`}>{r.pickupAddress.split(",")[0]} to {r.dropAddress.split(",")[0]}</Link>{" "}
+                      <span className="chip">{r.status}</span>{" "}
+                      <span className={`chip ${pay.status === "PAID" ? "ok" : pay.status === "REFUND_DUE" ? "mid" : ""}`}>{pay.label}</span>
+                    </li>
+                  );
+                })}</ul>
               )}
             </div>
           </section>

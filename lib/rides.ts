@@ -58,9 +58,15 @@ export async function transition(rideId: string, to: string, actor: { id: string
     const tolls = est.lines.find((l) => l.key === "tolls")?.amount ?? 0;
     const final = computeFare({ vehicle: ride.vehicleType as VehicleType, distanceKm: distanceM / 1000, waitingSeconds: ride.waitingSeconds, tollsInr: tolls, at: ride.startedAt ?? now, kind: "FINAL" });
     data.finalJson = { ...final, differences: explainDifference(est, final) };
+    if (ride.paymentTiming === "PREPAID" && ride.paidAmount != null && Number(ride.paidAmount) > 0) {
+      data.paymentStatus = final.total > Number(ride.paidAmount) + 0.01 ? "PENDING" : "PAID";
+    }
   }
   if (to === "CANCELLED") {
     data.completedAt = now;
+    if (ride.paymentTiming === "PREPAID" && ride.paidAmount != null && Number(ride.paidAmount) > 0 && ride.paymentStatus !== "REFUNDED") {
+      data.paymentStatus = "REFUND_DUE";
+    }
     if (ride.deviationState === "SUSPECTED" || ride.deviationState === "PASSENGER_PROMPTED") {
       data.deviationState = "ON_ROUTE";
       data.devSince = null;
@@ -86,7 +92,7 @@ export async function rideView(rideId: string) {
     where: { id: rideId },
     include: {
       passenger: { select: { id: true, name: true, phone: true } },
-      driver: { select: { id: true, name: true, phone: true, vehicleModel: true, vehicleColor: true, vehiclePlate: true } },
+      driver: { select: { id: true, name: true, phone: true, vehicleModel: true, vehicleColor: true, vehiclePlate: true, upiId: true } },
       links: { include: { contact: true } },
       escalations: { orderBy: { createdAt: "desc" } },
     },
@@ -98,7 +104,10 @@ export async function rideView(rideId: string) {
     prisma.alert.findMany({ where: { rideId }, orderBy: { createdAt: "desc" }, take: 40, include: { contact: { select: { name: true } } } }),
     prisma.locationPing.findMany({ where: { rideId, source: "DRIVER" }, orderBy: { at: "desc" }, take: 40, select: { lat: true, lng: true, at: true } }),
   ]);
-  return { ride, driverPing, passengerPing, alerts, trail: trail.reverse(), promptTimeoutS: PROMPT_TIMEOUT_S() };
+  return {
+    ride: { ...ride, paidAmount: ride.paidAmount != null ? Number(ride.paidAmount) : null },
+    driverPing, passengerPing, alerts, trail: trail.reverse(), promptTimeoutS: PROMPT_TIMEOUT_S(),
+  };
 }
 
 export { latestLocation };
