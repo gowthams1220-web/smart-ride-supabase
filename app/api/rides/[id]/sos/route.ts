@@ -1,9 +1,10 @@
 import { handle, ok, requireUser } from "@/lib/http";
-import { cancelSos, startSos } from "@/lib/sos";
+import { cancelSos, startSos, validCoords } from "@/lib/sos";
 
-export const POST = handle(async (_req: Request, { params }: { params: { id: string } }) => {
+export const POST = handle(async (req: Request, { params }: { params: { id: string } }) => {
   const u = await requireUser("PASSENGER");
-  return ok(await startSos(params.id, u.id, "MANUAL"));
+  const raw = await req.json().catch(() => null);
+  return ok(await startSos(params.id, u.id, "MANUAL", validCoords(raw)));
 });
 
 export const DELETE = handle(async (_req: Request, { params }: { params: { id: string } }) => {

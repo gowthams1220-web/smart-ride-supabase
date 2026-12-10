@@ -3,6 +3,26 @@ import { prisma } from "./db";
 import { AlertKind, appUrl, buildAlertText, normalizePhoneDigits, smsUrl, toE164, whatsappUrl } from "./message";
 
 export type GatewayResult = { status: "SENT" | "FAILED" | "NOT_CONFIGURED"; detail: string };
+export type ContactDispatch = {
+  contactId: string;
+  name: string;
+  phone: string;
+  trackUrl: string;
+  text: string;
+  whatsappUrl: string;
+  smsUrl: string;
+  waStatus: GatewayResult["status"];
+  waDetail: string;
+  smsStatus: GatewayResult["status"];
+  smsDetail: string;
+};
+export type AlertDispatchSummary = {
+  location: { lat: number; lng: number; at: Date } | null;
+  allWaSent: boolean;
+  allSmsSent: boolean;
+  smsAllUrl: string | null;
+  contacts: ContactDispatch[];
+};
 
 export async function latestLocation(rideId: string) {
   const p = await prisma.locationPing.findFirst({ where: { rideId }, orderBy: { at: "desc" } });
@@ -60,7 +80,10 @@ export async function sendWhatsapp(to: string, body: string): Promise<GatewayRes
         body: JSON.stringify({ messaging_product: "whatsapp", to: recipient, type: "text", text: { preview_url: true, body } }),
         signal: AbortSignal.timeout(6000),
       });
-      if (!res.ok) return { status: "FAILED", detail: `WhatsApp Cloud error ${res.status}` };
+      if (!res.ok) {
+        const errText = await res.text().catch(() => "");
+        return { status: "FAILED", detail: `WhatsApp Cloud error ${res.status}${errText ? `: ${errText.slice(0, 120)}` : ""}` };
+      }
       return { status: "SENT", detail: `WhatsApp sent to ${toE164(to)}` };
     } catch (e) { return { status: "FAILED", detail: e instanceof Error ? e.message : "Network error" }; }
   }
@@ -92,9 +115,9 @@ async function sendWebhookAlert(payload: Record<string, unknown>): Promise<boole
  * Notify every trusted contact across three channels (web live link, WhatsApp, and SMS) using
  * their respective mobile numbers. Falls back to pickup coordinates if no live GPS ping exists yet.
  */
-export async function alertContacts(rideId: string, type: AlertKind) {
+export async function alertContacts(rideId: string, type: AlertKind): Promise<AlertDispatchSummary | null> {
   const ride = await prisma.ride.findUnique({ where: { id: rideId }, include: { passenger: { include: { contacts: true } }, driver: true } });
-  if (!ride || ride.passenger.contacts.length === 0) return;
+  if (!ride || ride.passenger.contacts.length === 0) return null;
   const links = await ensureLinks(rideId);
   const ping = await latestLocation(rideId);
   const loc = ping
@@ -139,7 +162,7 @@ export async function alertContacts(rideId: string, type: AlertKind) {
     })),
   });
 
-  await Promise.all(contactMessages.map(async (m) => {
+  const contacts: ContactDispatch[] = await Promise.all(contactMessages.map(async (m) => {
     const [wa, sms] = await Promise.all([sendWhatsapp(m.contact.phone, m.text), sendSms(m.contact.phone, m.text)]);
     const waResult: GatewayResult = wa.status === "NOT_CONFIGURED" && webhookOk
       ? { status: "SENT", detail: `Dispatched via webhook for ${m.phone}` }
@@ -155,5 +178,27 @@ export async function alertContacts(rideId: string, type: AlertKind) {
         { rideId, contactId: m.contact.id, type, channel: "SMS_GATEWAY", status: smsResult.status, detail: smsResult.detail },
       ],
     });
+
+    return {
+      contactId: m.contact.id,
+      name: m.contact.name,
+      phone: m.phone,
+      trackUrl: m.url,
+      text: m.text,
+      whatsappUrl: m.whatsappLink,
+      smsUrl: m.smsLink,
+      waStatus: waResult.status,
+      waDetail: waResult.detail,
+      smsStatus: smsResult.status,
+      smsDetail: smsResult.detail,
+    };
   }));
+
+  return {
+    location: loc,
+    allWaSent: contacts.length > 0 && contacts.every((c) => c.waStatus === "SENT"),
+    allSmsSent: contacts.length > 0 && contacts.every((c) => c.smsStatus === "SENT"),
+    smsAllUrl: contacts.length > 0 ? smsUrl(contacts.map((c) => c.phone), contacts[0].text) : null,
+    contacts,
+  };
 }

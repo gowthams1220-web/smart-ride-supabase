@@ -5,19 +5,43 @@ import { alertContacts, ensureLinks, latestLocation } from "./notify";
 import { EmergencyPayload, Service, dispatchEmergency, reverseGeocode } from "./dispatch";
 
 const ACTIVE = ["ACTIVE", "ESCALATED_POLICE", "ESCALATED_AMBULANCE"];
+export type LocInput = { lat: number; lng: number; accuracy?: number };
 
-export async function startSos(rideId: string, passengerId: string, reason: "MANUAL" | "DEVIATION_HELP") {
+export function validCoords(v: unknown): LocInput | null {
+  if (!v || typeof v !== "object") return null;
+  const { lat, lng, accuracy } = v as { lat?: unknown; lng?: unknown; accuracy?: unknown };
+  if (typeof lat !== "number" || typeof lng !== "number" || !Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+  return {
+    lat,
+    lng,
+    ...(typeof accuracy === "number" && Number.isFinite(accuracy) && accuracy >= 0 ? { accuracy } : {}),
+  };
+}
+
+export async function recordPassengerLocation(rideId: string, loc: LocInput | null) {
+  if (!loc) return;
+  await prisma.locationPing.create({
+    data: { rideId, source: "PASSENGER", lat: loc.lat, lng: loc.lng, accuracy: loc.accuracy ?? null, at: new Date() },
+  });
+}
+
+export async function startSos(rideId: string, passengerId: string, reason: "MANUAL" | "DEVIATION_HELP", loc?: LocInput | null) {
   const ride = await prisma.ride.findUnique({ where: { id: rideId } });
   if (!ride) throw new HttpError(404, "Ride not found.");
   if (ride.passengerId !== passengerId) throw new HttpError(403, "Only the passenger can start SOS.");
   if (["REQUESTED", "COMPLETED", "CANCELLED"].includes(ride.status) && ride.status !== "COMPLETED") throw new HttpError(409, "SOS is available once a driver has accepted the ride.");
-  if (ACTIVE.includes(ride.sosState)) return { already: true }; // idempotent: no duplicate alerts
+  if (ACTIVE.includes(ride.sosState)) {
+    await recordPassengerLocation(rideId, loc ?? null);
+    return { already: true, dispatch: null }; // idempotent: no duplicate alerts
+  }
   const r = await prisma.ride.updateMany({ where: { id: rideId, sosState: { in: ["NONE", "CANCELLED"] } }, data: { sosState: "ACTIVE", sosReason: reason, sosStartedAt: new Date(), sosCancelledAt: null } });
-  if (!r.count) return { already: true };
+  if (!r.count) return { already: true, dispatch: null };
+  await recordPassengerLocation(rideId, loc ?? null);
   await ensureLinks(rideId, 12);
-  await audit(rideId, "PASSENGER", "SOS_STARTED", { reason });
-  await alertContacts(rideId, "SOS");
-  return { already: false };
+  await audit(rideId, "PASSENGER", "SOS_STARTED", { reason, hasCurrentLocation: !!loc });
+  const dispatch = await alertContacts(rideId, "SOS");
+  return { already: false, dispatch };
 }
 
 /** Only the passenger can cancel. Enforced here on the server, never by UI alone. */
@@ -31,11 +55,11 @@ export async function cancelSos(rideId: string, userId: string) {
   await alertContacts(rideId, "SOS_CANCELLED");
 }
 
-export async function respondDeviation(rideId: string, userId: string, answer: "OK" | "HELP") {
+export async function respondDeviation(rideId: string, userId: string, answer: "OK" | "HELP", loc?: LocInput | null) {
   const ride = await prisma.ride.findUnique({ where: { id: rideId } });
   if (!ride) throw new HttpError(404, "Ride not found.");
   if (ride.passengerId !== userId) throw new HttpError(403, "Only the passenger can answer the safety check.");
-  if (answer === "HELP") { await audit(rideId, "PASSENGER", "DEVIATION_HELP_REQUESTED"); return startSos(rideId, userId, "DEVIATION_HELP"); }
+  if (answer === "HELP") { await audit(rideId, "PASSENGER", "DEVIATION_HELP_REQUESTED"); return startSos(rideId, userId, "DEVIATION_HELP", loc); }
   const wasAlerted = ride.deviationState === "CONTACTS_ALERTED";
   await prisma.ride.update({
     where: { id: rideId },
@@ -43,7 +67,7 @@ export async function respondDeviation(rideId: string, userId: string, answer: "
   });
   await audit(rideId, "PASSENGER", "DEVIATION_CONFIRMED_SAFE", { contactsHadBeenAlerted: wasAlerted });
   if (wasAlerted) await alertContacts(rideId, "DEVIATION_CLEARED");
-  return { already: false };
+  return { already: false, dispatch: null };
 }
 
 export async function escalate(token: string, service: Service) {

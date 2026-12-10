@@ -164,6 +164,39 @@ export function useOnline() {
 
 export type Fix = { lat: number; lng: number; accuracy: number; at: number };
 
+/** Capture the freshest available device GPS fix without rejecting when location is unavailable. */
+export async function captureCurrentPosition(
+  fallback?: Fix | null,
+  timeoutMs = 4000,
+): Promise<{ lat: number; lng: number; accuracy?: number } | null> {
+  if (fallback && Date.now() - fallback.at <= 5000) {
+    return { lat: fallback.lat, lng: fallback.lng, accuracy: fallback.accuracy };
+  }
+  if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
+    return fallback ? { lat: fallback.lat, lng: fallback.lng, accuracy: fallback.accuracy } : null;
+  }
+  const ask = (opts: PositionOptions) =>
+    new Promise<GeolocationPosition | null>((resolve) => {
+      try {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => resolve(pos),
+          () => resolve(null),
+          opts,
+        );
+      } catch {
+        resolve(null);
+      }
+    });
+
+  const pos =
+    (await ask({ enableHighAccuracy: true, maximumAge: 0, timeout: timeoutMs })) ??
+    (await ask({ enableHighAccuracy: false, maximumAge: 30000, timeout: 1500 }));
+  if (pos) {
+    return { lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy };
+  }
+  return fallback ? { lat: fallback.lat, lng: fallback.lng, accuracy: fallback.accuracy } : null;
+}
+
 /** Streams live GPS coordinates to the server while online (offline location mode disabled). */
 export function usePinger(rideId: string, enabled: boolean, intervalMs: number) {
   const online = useOnline();
@@ -202,12 +235,29 @@ export function usePinger(rideId: string, enabled: boolean, intervalMs: number) 
 
   useEffect(() => {
     if (!enabled || !online) { pushRef.current = null; return; }
+    let stopped = false;
     let sending = false;
+    let refreshingGeo = false;
     let lastPushedAt = 0;
     const push = async () => {
-      if (sending || (typeof navigator !== "undefined" && !navigator.onLine)) return;
+      if (stopped || sending || (typeof navigator !== "undefined" && !navigator.onLine)) return;
       const f = fix.current;
-      if (!f || f.at === lastPushedAt || Date.now() - f.at > 20000) return;
+      // If watchPosition stopped firing (e.g. stationary cab), request a fresh heartbeat fix.
+      if ((!f || Date.now() - f.at > 15000) && !refreshingGeo && typeof navigator !== "undefined" && "geolocation" in navigator) {
+        refreshingGeo = true;
+        navigator.geolocation.getCurrentPosition(
+          (p) => {
+            refreshingGeo = false;
+            if (stopped) return;
+            fix.current = { lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy, at: Date.now() };
+            setLast(fix.current);
+            setGeoError(null);
+          },
+          () => { refreshingGeo = false; },
+          { enableHighAccuracy: true, maximumAge: 5000, timeout: 8000 },
+        );
+      }
+      if (!f || f.at === lastPushedAt) return;
       sending = true;
       lastPushedAt = f.at;
       try {
@@ -222,6 +272,7 @@ export function usePinger(rideId: string, enabled: boolean, intervalMs: number) 
     push();
     const t = setInterval(push, intervalMs);
     return () => {
+      stopped = true;
       pushRef.current = null;
       clearInterval(t);
     };
