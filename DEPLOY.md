@@ -7,7 +7,7 @@ Do the steps in order. Total time: about 20 minutes.
 2. Name it `smart-ride`. Choose a **strong database password and save it**. Pick the region closest to your users (for India choose **Mumbai (ap-south-1)**). Click Create and wait about 2 minutes.
 3. Left menu, **SQL Editor**, **New query**.
 4. Open the file `supabase/schema.sql` from this project, copy **everything**, paste it into the editor and press **Run**. You should see "Success. No rows returned".
-5. (Optional, for a demo) do the same with `supabase/demo-data.sql`. It adds three demo accounts with password `smartride123`. Delete those users before sharing the site publicly.
+5. If upgrading an older deployment that had seeded demo accounts, run `supabase/remove-demo-data.sql` in the SQL Editor to delete them.
 6. Left menu, **Table Editor**: you should see User, TrustedContact, Ride, ShareLink, LocationPing, Alert, Escalation, AuditLog.
 
 ## Step 2. Get the connection string
@@ -53,8 +53,7 @@ git push -u origin main
 
 ## Step 5. Check that it works
 1. Open `https://YOUR-URL/api/health`. You want `"ok": true` and `"db": "connected, tables up to date"`.
-2. Open the site and log in with a demo account, or sign up.
-3. Test with two browsers: a passenger and a driver (see README, demo script).
+2. Open the site, create a Passenger account and a Driver account using **New here? Sign up**, add trusted contacts, and book a ride.
 
 ## Run it on your own computer too (optional)
 Put the **Session pooler** string (port 5432) in a local `.env` as `DATABASE_URL`, and set `AUTH_SECRET`. Then:
@@ -75,7 +74,7 @@ You do not need `npm run setup` because Step 1 already created the tables.
 | Site stopped working after a week | Supabase free projects pause after a week of no use. Open the dashboard and click Restore |
 
 ## Before real users
-- Delete the demo accounts, or change their password.
+- Run `supabase/remove-demo-data.sql` if you previously inserted sample accounts.
 - Row level security is already ON for every table, so Supabase's public API cannot read your data. Keep it that way.
 - Add real phone verification, password reset and rate limiting.
 - Location data is deleted 7 days after a ride ends by the daily job in `vercel.json`.

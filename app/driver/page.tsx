@@ -45,14 +45,14 @@ export default function Driver() {
       <main className="page" style={{ maxWidth: 720 }}>
         {(!online || isConnectionError(error)) && (
           <div className="banner amber row split" role="status">
-            <span>Network connection lost. Waiting to reconnect...</span>
+            <span>Internet connection is required to view and accept rides.</span>
             <button type="button" className="btn secondary sm" onClick={reload}>Retry</button>
           </div>
         )}
         <h1>Ride requests</h1>
         <p className="muted">Vehicle {me?.vehiclePlate}. New requests appear here automatically.</p>
         {err && <p className="err" role="alert">{err}</p>}
-        {data?.open.length === 0 && <div className="card"><p className="muted">No open requests. Book a ride from a passenger account in another browser to test.</p></div>}
+        {data?.open.length === 0 && <div className="card"><p className="muted">No open ride requests right now.</p></div>}
         {data?.open.map((r) => {
           const pay = paymentSummary(r);
           return (
@@ -65,7 +65,7 @@ export default function Driver() {
                 </span>
               </div>
               <p style={{ margin: ".4rem 0" }}>{r.pickupAddress}<br /><span className="muted">to</span> {r.dropAddress}</p>
-              <div className="row split"><span>{(r.estDistanceM / 1000).toFixed(1)} km, est. {inr(r.estimateJson.total)}</span><button className="btn" onClick={() => accept(r.id)}>Accept</button></div>
+              <div className="row split"><span>{(r.estDistanceM / 1000).toFixed(1)} km, est. {inr(r.estimateJson.total)}</span><button className="btn" disabled={!online} onClick={() => accept(r.id)}>Accept</button></div>
             </div>
           );
         })}
@@ -84,8 +84,8 @@ export default function Driver() {
           <h2>Your UPI ID</h2>
           <p className="muted" style={{ marginTop: 0 }}>Passengers paying after the ride via UPI see this ID.</p>
           <div className="row" style={{ flexWrap: "nowrap" }}>
-            <input value={upi} onChange={(e) => setUpi(e.target.value)} placeholder="ravi.driver@okaxis" aria-label="Driver UPI ID" />
-            <button className="btn secondary">Save UPI ID</button>
+            <input value={upi} onChange={(e) => setUpi(e.target.value)} placeholder="yourname@okaxis" aria-label="Driver UPI ID" />
+            <button className="btn secondary" disabled={!online}>Save UPI ID</button>
           </div>
           {upiMsg && <small style={{ color: "var(--ok)", marginTop: ".35rem" }}>{upiMsg}</small>}
         </form>

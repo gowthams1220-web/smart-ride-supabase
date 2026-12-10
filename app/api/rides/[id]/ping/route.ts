@@ -13,13 +13,12 @@ export const POST = handle(async (req: Request, { params }: { params: { id: stri
     throw new HttpError(409, "Ride has ended; location sharing stopped.");
   }
 
-  const b = await body<{ lat: number; lng: number; accuracy?: number; speed?: number; at?: string }>(req);
+  const b = await body<{ lat: number; lng: number; accuracy?: number; speed?: number }>(req);
   const lat = num(b.lat, "lat"), lng = num(b.lng, "lng");
   if (Math.abs(lat) > 90 || Math.abs(lng) > 180) throw new HttpError(400, "Invalid coordinates.");
-  // queued offline pings carry their original timestamp (but never from the future)
-  const at = b.at && !isNaN(Date.parse(b.at)) && Date.parse(b.at) <= Date.now() ? new Date(b.at) : new Date();
+  const at = new Date();
   await prisma.locationPing.create({ data: { rideId: ride.id, source, lat, lng, accuracy: b.accuracy ?? null, speed: b.speed ?? null, at } });
-  if (source === "DRIVER" && Date.now() - at.getTime() < 30_000) await evaluatePing(ride, { lat, lng, accuracy: b.accuracy, speed: b.speed });
+  if (source === "DRIVER") await evaluatePing(ride, { lat, lng, accuracy: b.accuracy, speed: b.speed });
   await tick(ride.id);
   return ok({ ok: true });
 });

@@ -8,7 +8,7 @@ import FareBreakdown, { FareT } from "@/components/FareBreakdown";
 import MapAppLinks from "@/components/MapAppLinks";
 import UpiPaymentBox from "@/components/UpiPaymentBox";
 import { ApiError, ago, api, inr, isConnectionError, useOnline, usePinger, usePoll } from "@/lib/client";
-import { buildAlertText, buildOfflineSms, smsUrl, whatsappUrl } from "@/lib/message";
+import { buildAlertText, smsUrl, whatsappUrl } from "@/lib/message";
 import { PLATFORM_UPI_ID, paymentSummary } from "@/lib/upi";
 
 const MapView = dynamic(() => import("@/components/MapView"), { ssr: false });
@@ -37,26 +37,23 @@ export default function RidePage({ params }: { params: { id: string } }) {
   const { data, error, reload } = usePoll<View>(`/api/rides/${params.id}`, 3000);
   const online = useOnline();
   const [now, setNow] = useState(Date.now());
-  const [copied, setCopied] = useState(""); const [msg, setMsg] = useState(""); const [shareNotice, setShareNotice] = useState(""); const [pendingSos, setPendingSos] = useState(false); const [payBusy, setPayBusy] = useState(false);
+  const [copied, setCopied] = useState(""); const [msg, setMsg] = useState(""); const [shareNotice, setShareNotice] = useState(""); const [payBusy, setPayBusy] = useState(false);
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
 
   const ride = data?.ride;
   const sosOpen = !!ride && SOS_OPEN.includes(ride.sosState);
   const live = !!ride && ["ACCEPTED", "ARRIVED", "STARTED"].includes(ride.status);
-  const canPing = !!ride && (["REQUESTED", "ACCEPTED", "ARRIVED", "STARTED"].includes(ride.status) || sosOpen);
-  const { last, queued, geoError } = usePinger(params.id, canPing, sosOpen ? 3000 : 6000);
   const connDown = !online || isConnectionError(error);
+  const canPing = !connDown && !!ride && (["REQUESTED", "ACCEPTED", "ARRIVED", "STARTED"].includes(ride.status) || sosOpen);
+  const { last, geoError } = usePinger(params.id, canPing, sosOpen ? 3000 : 6000);
 
   const sendSos = useCallback(async () => {
     setMsg("");
-    try { await api(`/api/rides/${params.id}/sos`, "POST"); setPendingSos(false); reload(); }
+    try { await api(`/api/rides/${params.id}/sos`, "POST"); reload(); }
     catch (e) {
-      if (e instanceof ApiError && e.status < 500) { setMsg(e.message); setPendingSos(false); }
-      else { setPendingSos(true); setMsg("Network connection issue. Use WhatsApp or SMS below right now — online SOS will retry automatically."); }
+      setMsg(e instanceof ApiError ? e.message : "Internet connection is required to send SOS alerts.");
     }
   }, [params.id, reload]);
-  useEffect(() => { if (pendingSos && online) sendSos(); }, [online, pendingSos, sendSos]);
-  useEffect(() => { if (!pendingSos) return; const t = setInterval(sendSos, 10000); return () => clearInterval(t); }, [pendingSos, sendSos]);
 
   async function call(path: string, method: string, body?: unknown) {
     setMsg("");
@@ -85,8 +82,6 @@ export default function RidePage({ params }: { params: { id: string } }) {
 
   const best = last ? { lat: last.lat, lng: last.lng, at: new Date(last.at), accuracy: last.accuracy } : data.passengerPing ? { ...data.passengerPing, at: new Date(data.passengerPing.at) } : data.driverPing ? { ...data.driverPing, at: new Date(data.driverPing.at) } : null;
   const shareLoc = best ? { lat: best.lat, lng: best.lng, at: best.at } : { lat: ride.pickupLat, lng: ride.pickupLng, at: new Date() };
-  const smsBody = buildOfflineSms({ passenger: ride.passenger.name, driverName: ride.driver?.name ?? "unknown", driverPhone: ride.driver?.phone ?? "-", plate: ride.driver?.vehiclePlate ?? "-", rideId: ride.id, lat: shareLoc.lat, lng: shareLoc.lng, at: shareLoc.at });
-  const smsHref = (nums: string[]) => smsUrl(nums, smsBody);
   const contacts = ride.links.map((l) => l.contact);
   const pay = paymentSummary(ride);
   const alertKind = sosOpen ? "SOS" : "SHARE";
@@ -123,7 +118,7 @@ export default function RidePage({ params }: { params: { id: string } }) {
       <main className="page">
         {connDown && (
           <div className="banner amber row split" role="status">
-            <span>Network connection lost. Location is being saved and will upload when you reconnect{queued ? ` (${queued} waiting)` : ""}. If you need help, use the SMS buttons below.</span>
+            <span>Internet connection is required. Live location tracking, ride status, and SOS alerts do not work offline.</span>
             <button type="button" className="btn secondary sm" onClick={reload}>Retry</button>
           </div>
         )}
@@ -131,7 +126,7 @@ export default function RidePage({ params }: { params: { id: string } }) {
         <div className="row split" style={{ marginBottom: ".8rem" }}>
           <Link className="btn secondary" href="/passenger">Back to home</Link>
           {["REQUESTED", "ACCEPTED", "ARRIVED", "STARTED"].includes(ride.status) && (
-            <button type="button" className="btn secondary" onClick={() => { if (ride.status !== "STARTED" || confirm("Cancel this ride in progress?")) call(`/api/rides/${ride.id}/status`, "POST", { to: "CANCELLED" }); }}>Cancel ride</button>
+            <button type="button" className="btn secondary" disabled={connDown} onClick={() => { if (ride.status !== "STARTED" || confirm("Cancel this ride in progress?")) call(`/api/rides/${ride.id}/status`, "POST", { to: "CANCELLED" }); }}>Cancel ride</button>
           )}
         </div>
         {msg && <p className="err" role="alert">{msg}</p>}
@@ -156,7 +151,7 @@ export default function RidePage({ params }: { params: { id: string } }) {
                 <p style={{ marginBottom: 0 }}><strong>{ride.driver.name}</strong> {ride.driver.phone && <a href={`tel:${ride.driver.phone}`}>{ride.driver.phone}</a>}<br />
                   {ride.driver.vehicleColor} {ride.driver.vehicleModel}, <strong>{ride.driver.vehiclePlate}</strong></p>
               ) : <p className="muted">Waiting for a driver to accept.</p>}
-              {["REQUESTED", "ACCEPTED", "ARRIVED", "STARTED"].includes(ride.status) && <button className="btn secondary" style={{ marginTop: ".6rem" }} onClick={() => { if (ride.status !== "STARTED" || confirm("Cancel this ride in progress?")) call(`/api/rides/${ride.id}/status`, "POST", { to: "CANCELLED" }); }}>Cancel ride</button>}
+              {["REQUESTED", "ACCEPTED", "ARRIVED", "STARTED"].includes(ride.status) && <button className="btn secondary" disabled={connDown} style={{ marginTop: ".6rem" }} onClick={() => { if (ride.status !== "STARTED" || confirm("Cancel this ride in progress?")) call(`/api/rides/${ride.id}/status`, "POST", { to: "CANCELLED" }); }}>Cancel ride</button>}
             </div>
             <div className="card">
               <h2>{ride.finalJson ? "Final fare" : "Fare estimate"}</h2>
@@ -191,6 +186,7 @@ export default function RidePage({ params }: { params: { id: string } }) {
                     note={`Smart Ride trip ${ride.id}`}
                     refId={ride.id}
                     confirmLabel={`Confirm UPI payment (${inr(pay.balanceDue)})`}
+                    disabled={connDown}
                     busy={payBusy}
                     onConfirm={async (upiRef) => {
                       setPayBusy(true);
@@ -220,30 +216,23 @@ export default function RidePage({ params }: { params: { id: string } }) {
               <div className={`card ${sosOpen ? "alert" : "warn"}`}>
                 <h2>Safety</h2>
                 {!sosOpen ? (
-                  <HoldButton label="Hold for SOS" hint="Hold for 1.5 seconds. Alerts all trusted contacts with your live location." holdMs={1500} onComplete={sendSos} disabled={ride.status === "REQUESTED"} />
+                  <>
+                    <HoldButton label="Hold for SOS" hint="Hold for 1.5 seconds. Alerts all trusted contacts with your live location." holdMs={1500} onComplete={sendSos} disabled={ride.status === "REQUESTED" || connDown} />
+                    {connDown && <small className="err" style={{ textAlign: "center", marginTop: ".35rem" }}>Internet connection is required to send SOS alerts.</small>}
+                  </>
                 ) : (
                   <>
                     <p>Contacts can see your live location and ask for police or an ambulance. Only you can cancel.</p>
-                    <button className="btn danger" onClick={() => { if (confirm("Cancel SOS? Your contacts will be told you cancelled.")) call(`/api/rides/${ride.id}/sos`, "DELETE"); }}>Cancel SOS (I am safe)</button>
+                    <button className="btn danger" disabled={connDown} onClick={() => { if (confirm("Cancel SOS? Your contacts will be told you cancelled.")) call(`/api/rides/${ride.id}/sos`, "DELETE"); }}>Cancel SOS (I am safe)</button>
                   </>
                 )}
-                {ride.deviationState === "CONTACTS_ALERTED" && !sosOpen && <button className="btn" style={{ marginTop: ".6rem" }} onClick={() => call(`/api/rides/${ride.id}/deviation`, "POST", { answer: "OK" })}>I am OK, clear the alert</button>}
-                {best && (
+                {ride.deviationState === "CONTACTS_ALERTED" && !sosOpen && <button className="btn" disabled={connDown} style={{ marginTop: ".6rem" }} onClick={() => call(`/api/rides/${ride.id}/deviation`, "POST", { answer: "OK" })}>I am OK, clear the alert</button>}
+                {best && !connDown && (
                   <div style={{ marginTop: ".6rem" }}>
                     <small>Your last location: {best.lat.toFixed(5)}, {best.lng.toFixed(5)} ({ago(best.at)}{best.accuracy ? `, within ${Math.round(best.accuracy)} m` : ""})</small>
                     <MapAppLinks lat={best.lat} lng={best.lng} label="My Smart Ride location" timeIso={best.at.toISOString()} compact />
                   </div>
                 )}
-              </div>
-            )}
-
-            {(connDown || pendingSos || sosOpen) && contacts.length > 0 && (
-              <div className="card alert">
-                <h2>No data? Send an SMS</h2>
-                <p className="muted">Works with mobile signal even without internet. Your phone opens a message addressed to each contact&apos;s number with your GPS location.</p>
-                <a className="btn danger" href={smsHref(contacts.map((c) => c.phone))}>Text all trusted contacts</a>
-                <ul className="list" style={{ marginTop: ".6rem" }}>{contacts.map((c) => <li key={c.id} className="row split"><span>{c.name} <small>{c.phone}</small></span><a className="btn secondary" href={smsHref([c.phone])}>Text {c.name}</a></li>)}</ul>
-                <small>{smsBody}</small>
               </div>
             )}
 

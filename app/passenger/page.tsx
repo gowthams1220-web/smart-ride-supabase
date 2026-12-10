@@ -23,6 +23,11 @@ function PlaceField({ label, value, onPick, onActive, active }: { label: string;
   const [searchErr, setSearchErr] = useState("");
   async function search() {
     if (q.trim().length < 3) return;
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setRes([]);
+      setSearchErr("Internet connection is required to search places.");
+      return;
+    }
     setSearchErr("");
     try {
       const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=5&countrycodes=in&q=${encodeURIComponent(q)}`, {
@@ -99,6 +104,10 @@ export default function Passenger() {
   }, [pickup, drop, estNonce]);
 
   function pin(lat: number, lng: number) {
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setErr("Internet connection is required to pick locations and estimate fares.");
+      return;
+    }
     const slot = active;
     const fallbackAddr = `Pinned location (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
     const p = { lat, lng, address: fallbackAddr };
@@ -115,6 +124,10 @@ export default function Passenger() {
       .catch(() => {});
   }
   function useMyLocation() {
+    if (!online || (typeof navigator !== "undefined" && !navigator.onLine)) {
+      setErr("Internet connection is required to detect your location.");
+      return;
+    }
     if (!("geolocation" in navigator)) { setErr("Location unavailable in this browser. Search or tap the map instead."); return; }
     navigator.geolocation.getCurrentPosition(
       (p) => { setErr(""); setActive("pickup"); pin(p.coords.latitude, p.coords.longitude); },
@@ -153,7 +166,7 @@ export default function Passenger() {
       <main className="page">
         {!online && (
           <div className="banner amber row split" role="status">
-            <span>Network connection lost. Waiting to reconnect...</span>
+            <span>Internet connection is required to detect your location, calculate fares, and book a ride.</span>
             <button type="button" className="btn secondary sm" onClick={() => { refresh(); if (pickup && drop) setEstNonce((n) => n + 1); }}>Retry</button>
           </div>
         )}
@@ -162,7 +175,7 @@ export default function Passenger() {
             <span>You have a ride in progress ({liveRide.status}).</span>
             <span className="row">
               <Link className="btn secondary" href={`/ride/${liveRide.id}`}>Open ride</Link>
-              <button type="button" className="btn danger" onClick={() => cancelRide(liveRide.id)}>Cancel ride</button>
+              <button type="button" className="btn danger" disabled={!online} onClick={() => cancelRide(liveRide.id)}>Cancel ride</button>
             </span>
           </div>
         )}
@@ -171,7 +184,7 @@ export default function Passenger() {
             <div className="card">
               <h2>Where to?</h2>
               <PlaceField label="Pickup" value={pickup} onPick={(p) => { setPickup(p); setActive("drop"); }} onActive={() => setActive("pickup")} active={active === "pickup"} />
-              <button type="button" className="btn secondary" style={{ marginTop: ".4rem" }} onClick={useMyLocation}>Use my location</button>
+              <button type="button" className="btn secondary" style={{ marginTop: ".4rem" }} disabled={!online} onClick={useMyLocation}>Use my location</button>
               <PlaceField label="Drop" value={drop} onPick={setDrop} onActive={() => setActive("drop")} active={active === "drop"} />
             </div>
             <div className="map"><MapView height={300} onPick={pin} markers={mapMarkers} routes={est ? est.routes.map((c, i) => ({ coords: c, color: i === 0 ? "#2457D6" : "#8FA3D9", dashed: i > 0 })) : []} fitKey={`${pickup?.lat}${drop?.lat}${est ? 1 : 0}`} /></div>
@@ -210,12 +223,12 @@ export default function Passenger() {
                     payeeName="Smart Ride"
                     note="Smart Ride upfront cab fare"
                     confirmLabel={`I paid ${inr(est.fares[vehicle].total)} via UPI — Book ride`}
-                    disabled={!!liveRide || contacts.length === 0}
+                    disabled={!online || !!liveRide || contacts.length === 0}
                     busy={busy}
                     onConfirm={(upiRef) => book({ paymentMethod: "UPI", paymentTiming: "PREPAID", prepaidConfirmed: true, upiRef })}
                   />
                 ) : (
-                  <button className="btn" style={{ marginTop: ".8rem" }} disabled={busy || !!liveRide || contacts.length === 0} onClick={() => book()}>Book {vehicle[0] + vehicle.slice(1).toLowerCase()}</button>
+                  <button className="btn" style={{ marginTop: ".8rem" }} disabled={!online || busy || !!liveRide || contacts.length === 0} onClick={() => book()}>Book {vehicle[0] + vehicle.slice(1).toLowerCase()}</button>
                 )}
                 {contacts.length === 0 && <p className="err">Add a trusted contact below before booking.</p>}
               </div>
@@ -242,12 +255,12 @@ export default function Passenger() {
               <p className="muted">They get your live trip link, SOS alerts, and can ask for police or an ambulance.</p>
               <ul className="list">{contacts.map((c) => (
                 <li key={c.id} className="row split"><span>{c.name}<small>{c.phone}</small></span>
-                  <button className="btn secondary" onClick={async () => { await api(`/api/contacts?id=${c.id}`, "DELETE"); refresh(); }}>Remove</button></li>
+                  <button className="btn secondary" disabled={!online} onClick={async () => { await api(`/api/contacts?id=${c.id}`, "DELETE"); refresh(); }}>Remove</button></li>
               ))}</ul>
               <form onSubmit={addContact}>
                 <label htmlFor="cn">Name</label><input id="cn" value={cn} onChange={(e) => setCn(e.target.value)} required />
                 <label htmlFor="cp">Phone</label><input id="cp" inputMode="tel" placeholder="+919876543210" value={cp} onChange={(e) => setCp(e.target.value)} required />
-                <button className="btn" style={{ marginTop: ".6rem" }}>Add contact</button>
+                <button className="btn" style={{ marginTop: ".6rem" }} disabled={!online}>Add contact</button>
               </form>
             </div>
 

@@ -1,9 +1,6 @@
 // Emergency dispatch. IMPORTANT: a third-party app cannot dispatch police or ambulances on its own.
 // Real forwarding to ERSS 112 requires official authorisation / an integration agreement with the
-// state 112 authority. Until you hold that, this module is honest about what happened:
-//   FORWARDED        provider confirmed receipt (only possible with real ERSS credentials)
-//   SIMULATED        demo mode, nothing real was contacted
-//   MANUAL_REQUIRED  the contact must call 112 (or 108 / 100) themselves
+// state 112 authority. Until ERSS credentials are configured, contacts are instructed to dial 112 / 108 directly.
 import { LatLng } from "./geo";
 
 export type Service = "POLICE" | "AMBULANCE";
@@ -46,13 +43,9 @@ const erss: Provider & { enabled(): boolean } = {
     return { status: "FORWARDED", reference: j.reference ?? j.id, message: "Forwarded to the ERSS 112 control room." };
   },
 };
-const simulated: Provider = {
-  name: "SIMULATED_112",
-  async dispatch() { return { status: "SIMULATED", reference: `SIM-${Date.now()}`, message: "DEMO MODE: nothing was sent to real emergency services. Call 112 now if this is a real emergency." }; },
-};
 const manual: Provider = {
   name: "MANUAL_DIALER",
-  async dispatch() { return { status: "MANUAL_REQUIRED", message: "Automatic forwarding is not available. Call the number below now and read out the ride details." }; },
+  async dispatch() { return { status: "MANUAL_REQUIRED", message: "Automatic ERSS 112 forwarding is not enabled. Call the emergency number below now and share the ride details." }; },
 };
 
 export async function dispatchEmergency(p: EmergencyPayload): Promise<DispatchResult> {
@@ -61,6 +54,5 @@ export async function dispatchEmergency(p: EmergencyPayload): Promise<DispatchRe
     try { return { provider: erss.name, dial, ...(await erss.dispatch(p)) }; }
     catch (e) { console.error("ERSS failed", e); const m = await manual.dispatch(p); return { provider: manual.name, dial, ...m, status: "MANUAL_REQUIRED", message: `ERSS forwarding failed (${e instanceof Error ? e.message : "error"}). ${m.message}` }; }
   }
-  const prov = (process.env.DISPATCH_MODE || "mock") === "manual" ? manual : simulated;
-  return { provider: prov.name, dial, ...(await prov.dispatch(p)) };
+  return { provider: manual.name, dial, ...(await manual.dispatch(p)) };
 }

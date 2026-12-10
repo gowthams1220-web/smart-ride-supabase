@@ -2,13 +2,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 export class ApiError extends Error { constructor(public status: number, message: string) { super(message); } }
-export class NetworkError extends Error { constructor(message = "Network connection lost. Check mobile data or Wi-Fi.") { super(message); } }
+export class NetworkError extends Error { constructor(message = "Internet connection is required.") { super(message); } }
 
 export function isConnectionError(e: unknown): boolean {
   return e instanceof NetworkError || (e instanceof ApiError && e.status >= 500);
 }
 
-// Track live server reachability alongside navigator.onLine so flaky Wi-Fi / captive portals also trigger offline fallbacks.
 let serverReachable = true;
 const reachabilityListeners = new Set<(ok: boolean) => void>();
 function setServerReachable(ok: boolean) {
@@ -19,6 +18,10 @@ function setServerReachable(ok: boolean) {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function api<T = any>(url: string, method = "GET", data?: unknown, opts?: { timeoutMs?: number }): Promise<T> {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    setServerReachable(false);
+    throw new NetworkError("Internet connection is required. Booking and live location do not work offline.");
+  }
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), opts?.timeoutMs ?? 12000);
   let res: Response;
@@ -33,7 +36,7 @@ export async function api<T = any>(url: string, method = "GET", data?: unknown, 
   } catch (e) {
     setServerReachable(false);
     const timedOut = e instanceof Error && e.name === "AbortError";
-    throw new NetworkError(timedOut ? "Connection timed out. Check your internet connection." : "No internet connection. Check mobile data or Wi-Fi.");
+    throw new NetworkError(timedOut ? "Connection timed out. Active internet connection is required." : "No internet connection. Reconnect to mobile data or Wi-Fi.");
   } finally {
     clearTimeout(timer);
   }
@@ -41,7 +44,7 @@ export async function api<T = any>(url: string, method = "GET", data?: unknown, 
   const j = await res.json().catch(() => ({}));
   if (res.status >= 502 && res.status <= 504) {
     setServerReachable(false);
-    throw new ApiError(res.status, j.error || "Network gateway temporarily unavailable. Retrying...");
+    throw new ApiError(res.status, j.error || "Server connection unavailable. Check your internet and try again.");
   }
   setServerReachable(true);
   if (!res.ok) throw new ApiError(res.status, j.error || "Request failed");
@@ -57,6 +60,11 @@ export function usePoll<T>(url: string | null, ms = 3000) {
 
   const load = useCallback(async () => {
     if (!urlRef.current || busy.current) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      setServerReachable(false);
+      if (mounted.current) setError(new NetworkError("Internet connection is required."));
+      return;
+    }
     busy.current = true;
     try {
       const next = await api<T>(urlRef.current, "GET", undefined, { timeoutMs: Math.max(8000, ms + 4000) });
@@ -77,20 +85,27 @@ export function usePoll<T>(url: string | null, ms = 3000) {
       await load();
       if (!stop) t = setTimeout(loop, ms);
     };
-    const onRecover = () => {
+    const onOnline = () => {
+      setServerReachable(true);
       if (!stop && document.visibilityState !== "hidden") load();
     };
+    const onOffline = () => {
+      setServerReachable(false);
+      if (mounted.current) setError(new NetworkError("Internet connection is required."));
+    };
     loop();
-    window.addEventListener("online", onRecover);
-    window.addEventListener("focus", onRecover);
-    document.addEventListener("visibilitychange", onRecover);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("focus", onOnline);
+    document.addEventListener("visibilitychange", onOnline);
     return () => {
       stop = true;
       mounted.current = false;
       if (t) clearTimeout(t);
-      window.removeEventListener("online", onRecover);
-      window.removeEventListener("focus", onRecover);
-      document.removeEventListener("visibilitychange", onRecover);
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("focus", onOnline);
+      document.removeEventListener("visibilitychange", onOnline);
     };
   }, [url, ms, load]);
   return { data, error, reload: load };
@@ -118,17 +133,16 @@ export function useOnline() {
 
 export type Fix = { lat: number; lng: number; accuracy: number; at: number };
 
-/** Streams this device's GPS to the ride. Queues pings while offline and flushes them when back online. */
+/** Streams live GPS coordinates to the server while online (offline location mode disabled). */
 export function usePinger(rideId: string, enabled: boolean, intervalMs: number) {
+  const online = useOnline();
   const [last, setLast] = useState<Fix | null>(null);
-  const [queued, setQueued] = useState(0);
   const [geoError, setGeoError] = useState<string | null>(null);
   const fix = useRef<Fix | null>(null);
-  const queue = useRef<{ lat: number; lng: number; accuracy: number; speed?: number; at: string }[]>([]);
-  const flushRef = useRef<(() => void) | null>(null);
+  const pushRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
-    if (!enabled || !("geolocation" in navigator)) return;
+    if (!enabled || !online || !("geolocation" in navigator)) return;
     let cancelled = false;
     const onFix = (p: GeolocationPosition) => {
       if (cancelled) return;
@@ -136,7 +150,7 @@ export function usePinger(rideId: string, enabled: boolean, intervalMs: number) 
       fix.current = { lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy, at: Date.now() };
       setLast(fix.current);
       setGeoError(null);
-      if (first) flushRef.current?.();
+      if (first) pushRef.current?.();
     };
     const w = navigator.geolocation.watchPosition(
       onFix,
@@ -149,55 +163,40 @@ export function usePinger(rideId: string, enabled: boolean, intervalMs: number) 
       },
       { enableHighAccuracy: true, maximumAge: 2000, timeout: 15000 },
     );
-    // keep the screen awake so the browser keeps sending location
     let lock: { release: () => Promise<void> } | null = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (navigator as any).wakeLock?.request("screen").then((l: any) => (lock = l)).catch(() => {});
     return () => { cancelled = true; navigator.geolocation.clearWatch(w); lock?.release().catch(() => {}); };
-  }, [enabled]);
+  }, [enabled, online]);
 
   useEffect(() => {
-    if (!enabled) { flushRef.current = null; return; }
-    let flushing = false;
+    if (!enabled || !online) { pushRef.current = null; return; }
+    let sending = false;
     let lastPushedAt = 0;
-    const flush = async () => {
-      if (flushing) return;
-      flushing = true;
+    const push = async () => {
+      if (sending || (typeof navigator !== "undefined" && !navigator.onLine)) return;
+      const f = fix.current;
+      if (!f || f.at === lastPushedAt || Date.now() - f.at > 20000) return;
+      sending = true;
+      lastPushedAt = f.at;
       try {
-        const f = fix.current;
-        if (f && f.at !== lastPushedAt && Date.now() - f.at < 20000) {
-          lastPushedAt = f.at;
-          queue.current.push({ lat: f.lat, lng: f.lng, accuracy: f.accuracy, at: new Date(f.at).toISOString() });
-        }
-        if (queue.current.length > 300) queue.current.splice(0, queue.current.length - 300);
-        while (queue.current.length) {
-          const item = queue.current[0];
-          try { await api(`/api/rides/${rideId}/ping`, "POST", item, { timeoutMs: 8000 }); queue.current.shift(); }
-          catch (e) {
-            if (e instanceof ApiError && e.status >= 400 && e.status < 500) queue.current.shift();
-            else break; // keep queued across network disconnects and transient 5xx responses
-          }
-        }
-        setQueued(queue.current.length);
+        await api(`/api/rides/${rideId}/ping`, "POST", { lat: f.lat, lng: f.lng, accuracy: f.accuracy }, { timeoutMs: 8000 });
+      } catch {
+        // Ignore single dropped tick; live GPS will attempt on next interval while online.
       } finally {
-        flushing = false;
+        sending = false;
       }
     };
-    const onRecover = () => { if (document.visibilityState !== "hidden") flush(); };
-    flushRef.current = flush;
-    flush();
-    const t = setInterval(flush, intervalMs);
-    window.addEventListener("online", onRecover);
-    document.addEventListener("visibilitychange", onRecover);
+    pushRef.current = push;
+    push();
+    const t = setInterval(push, intervalMs);
     return () => {
-      flushRef.current = null;
+      pushRef.current = null;
       clearInterval(t);
-      window.removeEventListener("online", onRecover);
-      document.removeEventListener("visibilitychange", onRecover);
     };
-  }, [enabled, rideId, intervalMs]);
+  }, [enabled, online, rideId, intervalMs]);
 
-  return { last, queued, geoError };
+  return { last, geoError };
 }
 
 export const inr = (n: number) => `Rs ${n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;

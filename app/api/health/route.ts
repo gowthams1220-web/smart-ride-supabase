@@ -15,7 +15,7 @@ export async function GET() {
       out.db = "connected, tables up to date";
       out.users = await prisma.user.count();
       out.ok = true;
-      if (out.users === 0) out.hint = "No users yet. Run: npm run db:seed (or sign up on the home page).";
+      if (out.users === 0) out.hint = "No users yet. Sign up on the home page to create a passenger or driver account.";
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && ["P2021", "P2022"].includes(e.code)) {
         out.db = "connected, but tables are missing or out of date";
@@ -27,7 +27,7 @@ export async function GET() {
     }
   } catch (e) {
     out.db = "cannot connect";
-    out.hint = "Check DATABASE_URL in .env (copy it again from Neon, with ?sslmode=require), then restart the server.";
+    out.hint = "Check DATABASE_URL (Supabase pooler connection string), then retry.";
     if (process.env.NODE_ENV !== "production") out.detail = e instanceof Error ? e.message.split("\n").slice(-2).join(" ").slice(0, 200) : "unknown";
     out.ok = false;
   }

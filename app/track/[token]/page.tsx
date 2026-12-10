@@ -69,7 +69,7 @@ export default function Track({ params }: { params: { token: string } }) {
         <h1>{ride.passenger.name}&apos;s trip</h1>
         {connDown && (
           <div className="banner amber row split" role="status">
-            <span>Network connection interrupted — showing last known location, reconnecting...</span>
+            <span>Internet connection is required for live tracking updates. Reconnect and tap Retry.</span>
             <button type="button" className="btn secondary sm" onClick={reload}>Retry</button>
           </div>
         )}
@@ -104,7 +104,7 @@ export default function Track({ params }: { params: { token: string } }) {
             <MapAppLinks lat={ride.pickupLat} lng={ride.pickupLng} label={`Pickup: ${ride.pickup}`} compact />
           </>
         )}
-        {loc && Date.now() - new Date(loc.at).getTime() > 60000 && <p className="err">This location is more than a minute old. The phone may be offline.</p>}
+        {loc && Date.now() - new Date(loc.at).getTime() > 60000 && <p className="err">No GPS update received for over a minute.</p>}
       </div>
       <div className="card">
         <h2>Ride details</h2>

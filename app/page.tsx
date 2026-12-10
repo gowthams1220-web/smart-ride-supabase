@@ -1,10 +1,11 @@
 "use client";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { api } from "@/lib/client";
+import { api, useOnline } from "@/lib/client";
 
 export default function Home() {
   const router = useRouter();
+  const online = useOnline();
   const [mode, setMode] = useState<"login" | "signup">("login");
   const [f, setF] = useState({ email: "", password: "", name: "", role: "PASSENGER", vehicleModel: "", vehicleColor: "", vehiclePlate: "", upiId: "" });
   const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
@@ -26,6 +27,7 @@ export default function Home() {
     <main className="page" style={{ maxWidth: 520 }}>
       <h1 style={{ fontSize: "2.2rem", marginTop: "2rem" }}>Know what you pay. Get help fast.</h1>
       <p className="muted">Smart Ride shows every fare charge, shares your trip with people you trust, and watches your route.</p>
+      {!online && <div className="banner amber" role="status">Internet connection is required to log in or create an account.</div>}
       <form className="card" onSubmit={submit}>
         <h2>{mode === "login" ? "Log in" : "Create your account"}</h2>
         <label htmlFor="email">Email</label>
@@ -47,7 +49,7 @@ export default function Home() {
         </>)}
         {err && <p className="err" role="alert">{err}</p>}
         <div className="row" style={{ marginTop: "1rem" }}>
-          <button className="btn" disabled={busy}>{mode === "login" ? "Log in" : "Create account"}</button>
+          <button className="btn" disabled={busy || !online}>{mode === "login" ? "Log in" : "Create account"}</button>
           <button type="button" className="btn secondary" onClick={() => setMode(mode === "login" ? "signup" : "login")}>{mode === "login" ? "New here? Sign up" : "I have an account"}</button>
         </div>
       </form>

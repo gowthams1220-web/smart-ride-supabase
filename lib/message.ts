@@ -48,9 +48,3 @@ export function whatsappUrl(phone: string, text: string): string {
   const digits = normalizePhoneDigits(phone);
   return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
 }
-
-/** Compact text for the passenger's own phone to send by SMS when mobile data is down. */
-export function buildOfflineSms(o: { passenger: string; driverName: string; driverPhone: string; plate: string; rideId: string; lat?: number; lng?: number; at?: Date }): string {
-  const loc = o.lat != null && o.lng != null ? `GPS ${o.lat.toFixed(5)},${o.lng.toFixed(5)} ${o.at ? t(o.at) : ""} ${mapsLink(o.lat, o.lng)}` : "GPS unavailable";
-  return `SOS! ${o.passenger} needs help. Cab ${o.plate}, driver ${o.driverName} ${o.driverPhone}. Ride ${o.rideId}. ${loc}`;
-}
