@@ -34,7 +34,8 @@ const chipClass = (s: string) => (["SENT", "LINK_LIVE", "FORWARDED"].includes(s)
 const statusLabel: Record<string, string> = { LINK_LIVE: "Live link ready", SENT: "Sent", FAILED: "Failed", NOT_CONFIGURED: "Tap to send" };
 
 export default function RidePage({ params }: { params: { id: string } }) {
-  const { data, error, reload } = usePoll<View>(`/api/rides/${params.id}`, 3000);
+  const [pollMs, setPollMs] = useState(3500);
+  const { data, error, reload } = usePoll<View>(`/api/rides/${params.id}`, pollMs);
   const online = useOnline();
   const [now, setNow] = useState(Date.now());
   const [copied, setCopied] = useState(""); const [msg, setMsg] = useState(""); const [shareNotice, setShareNotice] = useState(""); const [payBusy, setPayBusy] = useState(false);
@@ -42,9 +43,17 @@ export default function RidePage({ params }: { params: { id: string } }) {
 
   const ride = data?.ride;
   const sosOpen = !!ride && SOS_OPEN.includes(ride.sosState);
+  const paySummary = ride ? paymentSummary(ride) : null;
+  const settled = !!ride && !!paySummary && !sosOpen && (
+    (ride.status === "COMPLETED" && paySummary.balanceDue === 0) ||
+    (ride.status === "CANCELLED" && (paySummary.refundDue === 0 || paySummary.status === "REFUNDED"))
+  );
+  useEffect(() => {
+    setPollMs(settled ? 0 : 3500);
+  }, [settled]);
   const live = !!ride && ["ACCEPTED", "ARRIVED", "STARTED"].includes(ride.status);
   const connDown = !online || isConnectionError(error);
-  const canPing = !connDown && !!ride && (["REQUESTED", "ACCEPTED", "ARRIVED", "STARTED"].includes(ride.status) || sosOpen);
+  const canPing = !!ride && (["REQUESTED", "ACCEPTED", "ARRIVED", "STARTED"].includes(ride.status) || sosOpen);
   const { last, geoError } = usePinger(params.id, canPing, sosOpen ? 3000 : 6000);
 
   const sendSos = useCallback(async () => {

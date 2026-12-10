@@ -18,7 +18,7 @@ export async function createSession(userId: string) {
 
 export function destroySession() { cookies().delete(COOKIE); }
 
-export async function getUser() {
+export async function getUser(includeContacts = false) {
   const token = cookies().get(COOKIE)?.value;
   if (!token) return null;
   let uid: string;
@@ -27,5 +27,8 @@ export async function getUser() {
     if (typeof payload.uid !== "string" || !payload.uid) return null;
     uid = payload.uid;
   } catch { return null; }
-  return await prisma.user.findUnique({ where: { id: uid } });
+  return await prisma.user.findUnique({
+    where: { id: uid },
+    ...(includeContacts ? { include: { contacts: { orderBy: { name: "asc" as const } } } } : {}),
+  });
 }

@@ -1,21 +1,14 @@
--- Removes seeded demo passenger/driver accounts and any test rides attached to them.
+-- Cleans demo passenger name -> 'Passenger', deletes demo drivers, and clears test/fake ride history.
 -- Run this in Supabase > SQL Editor > New query.
 
-DELETE FROM "Ride"
-WHERE "passengerId" IN (
-  SELECT "id" FROM "User" WHERE "id" IN ('demo_passenger', 'demo_driver_1', 'demo_driver_2')
-     OR "email" LIKE '%@smartride.demo'
-)
-OR "driverId" IN (
-  SELECT "id" FROM "User" WHERE "id" IN ('demo_passenger', 'demo_driver_1', 'demo_driver_2')
-     OR "email" LIKE '%@smartride.demo'
-);
+DELETE FROM "Ride";
 
-DELETE FROM "TrustedContact"
-WHERE "userId" IN (
-  SELECT "id" FROM "User" WHERE "id" = 'demo_passenger' OR "email" LIKE '%@smartride.demo'
-);
+UPDATE "User"
+SET "name" = 'Passenger'
+WHERE "id" = 'demo_passenger'
+   OR "email" = 'passenger@smartride.demo'
+   OR "name" = 'Demo Passenger';
 
 DELETE FROM "User"
-WHERE "id" IN ('demo_passenger', 'demo_driver_1', 'demo_driver_2')
-   OR "email" LIKE '%@smartride.demo';
+WHERE "id" IN ('demo_driver_1', 'demo_driver_2')
+   OR ("role" = 'DRIVER' AND "email" LIKE '%@smartride.demo');

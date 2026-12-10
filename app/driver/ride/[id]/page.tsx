@@ -1,7 +1,7 @@
 "use client";
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import TopBar from "@/components/TopBar";
 import { api, ago, inr, isConnectionError, useOnline, usePinger, usePoll } from "@/lib/client";
 import { LatLng } from "@/lib/geo";
@@ -15,16 +15,25 @@ type V = {
 const NEXT: Record<string, { to: string; label: string }> = { ACCEPTED: { to: "ARRIVED", label: "I have arrived at pickup" }, ARRIVED: { to: "STARTED", label: "Start trip" }, STARTED: { to: "COMPLETED", label: "Complete trip" } };
 
 export default function DriverRide({ params }: { params: { id: string } }) {
-  const { data, error, reload } = usePoll<V>(`/api/rides/${params.id}`, 2500);
+  const [pollMs, setPollMs] = useState(3000);
+  const { data, error, reload } = usePoll<V>(`/api/rides/${params.id}`, pollMs);
   const online = useOnline();
   const [err, setErr] = useState("");
   const [payBusy, setPayBusy] = useState(false);
   const [otp, setOtp] = useState("");
 
   const ride = data?.ride;
+  const paySummary = ride ? paymentSummary(ride) : null;
+  const settled = !!ride && !!paySummary && (
+    (ride.status === "COMPLETED" && paySummary.balanceDue === 0) ||
+    (ride.status === "CANCELLED" && (paySummary.refundDue === 0 || paySummary.status === "REFUNDED"))
+  );
+  useEffect(() => {
+    setPollMs(settled ? 0 : 3000);
+  }, [settled]);
   const active = !!ride && ["ACCEPTED", "ARRIVED", "STARTED"].includes(ride.status);
   const routes = ride ? [ride.routeJson, ...ride.altRoutesJson] : [];
-  const { last, geoError } = usePinger(params.id, active && online, 3000);
+  const { last, geoError } = usePinger(params.id, active, 3000);
 
   async function move(to: string) {
     setErr("");

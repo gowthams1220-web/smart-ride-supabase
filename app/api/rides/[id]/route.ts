@@ -4,13 +4,14 @@ export const dynamic = "force-dynamic";
 
 export const GET = handle(async (_req: Request, { params }: { params: { id: string } }) => {
   const u = await requireUser();
-  const v = await rideView(params.id);
+  const isDriver = u.role === "DRIVER";
+  const v = await rideView(params.id, isDriver);
   if (!v) throw new HttpError(404, "Ride not found.");
   const { ride } = v;
-  const mine = ride.passengerId === u.id || ride.driverId === u.id || (u.role === "DRIVER" && ride.status === "REQUESTED");
+  const mine = ride.passengerId === u.id || ride.driverId === u.id || (isDriver && ride.status === "REQUESTED");
   if (!mine) throw new HttpError(403, "Not your ride.");
   // Drivers must never receive passenger SOS state, safety prompt status, contacts, or alert history
-  if (u.role === "DRIVER") {
+  if (isDriver) {
     const deviationState = ["PASSENGER_PROMPTED", "CONTACTS_ALERTED"].includes(v.ride.deviationState)
       ? "SUSPECTED"
       : v.ride.deviationState;

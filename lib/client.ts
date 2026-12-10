@@ -9,11 +9,23 @@ export function isConnectionError(e: unknown): boolean {
 }
 
 let serverReachable = true;
+let netFailures = 0;
 const reachabilityListeners = new Set<(ok: boolean) => void>();
 function setServerReachable(ok: boolean) {
-  if (serverReachable === ok) return;
-  serverReachable = ok;
-  reachabilityListeners.forEach((fn) => fn(ok));
+  if (ok) {
+    netFailures = 0;
+    if (serverReachable) return;
+    serverReachable = true;
+    reachabilityListeners.forEach((fn) => fn(true));
+    return;
+  }
+  netFailures += 1;
+  // Wait for 2 consecutive transport failures (unless browser already reports offline) to avoid UI/GPS flapping on a slow packet.
+  const hardOffline = typeof navigator !== "undefined" && navigator.onLine === false;
+  if (!hardOffline && netFailures < 2) return;
+  if (!serverReachable) return;
+  serverReachable = false;
+  reachabilityListeners.forEach((fn) => fn(false));
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -51,10 +63,11 @@ export async function api<T = any>(url: string, method = "GET", data?: unknown, 
   return j as T;
 }
 
-export function usePoll<T>(url: string | null, ms = 3000) {
+export function usePoll<T>(url: string | null, ms = 3500) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<ApiError | NetworkError | Error | null>(null);
   const urlRef = useRef(url); urlRef.current = url;
+  const msRef = useRef(ms); msRef.current = ms;
   const busy = useRef(false);
   const mounted = useRef(true);
 
@@ -67,45 +80,63 @@ export function usePoll<T>(url: string | null, ms = 3000) {
     }
     busy.current = true;
     try {
-      const next = await api<T>(urlRef.current, "GET", undefined, { timeoutMs: Math.max(8000, ms + 4000) });
+      const timeoutMs = Math.max(9000, (msRef.current || 3500) + 5000);
+      const next = await api<T>(urlRef.current, "GET", undefined, { timeoutMs });
       if (mounted.current) { setData(next); setError(null); }
     } catch (e) {
       if (mounted.current) setError(e as Error);
     } finally {
       busy.current = false;
     }
-  }, [ms]);
+  }, []);
 
   useEffect(() => {
     mounted.current = true;
     if (!url) return;
     let stop = false;
     let t: ReturnType<typeof setTimeout> | undefined;
-    const loop = async () => {
-      await load();
-      if (!stop) t = setTimeout(loop, ms);
+    const schedule = () => {
+      if (stop || ms <= 0) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      t = setTimeout(async () => {
+        if (stop) return;
+        if (typeof document === "undefined" || document.visibilityState !== "hidden") {
+          await load();
+        }
+        schedule();
+      }, ms);
     };
     const onOnline = () => {
       setServerReachable(true);
-      if (!stop && document.visibilityState !== "hidden") load();
+      if (!stop && document.visibilityState !== "hidden") {
+        if (t) clearTimeout(t);
+        load().then(schedule);
+      }
+    };
+    const onVisibility = () => {
+      if (stop) return;
+      if (document.visibilityState === "visible") {
+        if (t) clearTimeout(t);
+        load().then(schedule);
+      } else if (t) {
+        clearTimeout(t);
+      }
     };
     const onOffline = () => {
       setServerReachable(false);
       if (mounted.current) setError(new NetworkError("Internet connection is required."));
     };
-    loop();
+    load().then(schedule);
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
-    window.addEventListener("focus", onOnline);
-    document.addEventListener("visibilitychange", onOnline);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       stop = true;
       mounted.current = false;
       if (t) clearTimeout(t);
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
-      window.removeEventListener("focus", onOnline);
-      document.removeEventListener("visibilitychange", onOnline);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [url, ms, load]);
   return { data, error, reload: load };
@@ -142,7 +173,7 @@ export function usePinger(rideId: string, enabled: boolean, intervalMs: number) 
   const pushRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
-    if (!enabled || !online || !("geolocation" in navigator)) return;
+    if (!enabled || !("geolocation" in navigator)) return;
     let cancelled = false;
     const onFix = (p: GeolocationPosition) => {
       if (cancelled) return;
@@ -161,13 +192,13 @@ export function usePinger(rideId: string, enabled: boolean, intervalMs: number) 
           navigator.geolocation.getCurrentPosition(onFix, () => {}, { enableHighAccuracy: false, maximumAge: 60000, timeout: 10000 });
         }
       },
-      { enableHighAccuracy: true, maximumAge: 2000, timeout: 15000 },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 },
     );
     let lock: { release: () => Promise<void> } | null = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (navigator as any).wakeLock?.request("screen").then((l: any) => (lock = l)).catch(() => {});
     return () => { cancelled = true; navigator.geolocation.clearWatch(w); lock?.release().catch(() => {}); };
-  }, [enabled, online]);
+  }, [enabled]);
 
   useEffect(() => {
     if (!enabled || !online) { pushRef.current = null; return; }
@@ -182,7 +213,7 @@ export function usePinger(rideId: string, enabled: boolean, intervalMs: number) 
       try {
         await api(`/api/rides/${rideId}/ping`, "POST", { lat: f.lat, lng: f.lng, accuracy: f.accuracy }, { timeoutMs: 8000 });
       } catch {
-        // Ignore single dropped tick; live GPS will attempt on next interval while online.
+        // Ignore single dropped tick; live GPS attempts on next interval while online.
       } finally {
         sending = false;
       }

@@ -13,11 +13,17 @@ export async function ensureLinks(rideId: string, hours = 12) {
   const ride = await prisma.ride.findUnique({ where: { id: rideId }, include: { passenger: { include: { contacts: true } }, links: true } });
   if (!ride) return [];
   const expiresAt = new Date(Date.now() + hours * 3600_000);
-  for (const c of ride.passenger.contacts) {
-    const existing = ride.links.find((l) => l.contactId === c.id);
-    if (existing) { if (existing.expiresAt < expiresAt) await prisma.shareLink.update({ where: { id: existing.id }, data: { expiresAt } }); }
-    else await prisma.shareLink.create({ data: { token: randomBytes(24).toString("base64url"), rideId, contactId: c.id, expiresAt } });
-  }
+  const toUpdate = ride.links.filter((l) => l.expiresAt < expiresAt).map((l) => l.id);
+  const existingContactIds = new Set(ride.links.map((l) => l.contactId));
+  const missing = ride.passenger.contacts.filter((c) => !existingContactIds.has(c.id));
+  await Promise.all([
+    toUpdate.length ? prisma.shareLink.updateMany({ where: { id: { in: toUpdate } }, data: { expiresAt } }) : Promise.resolve(),
+    missing.length
+      ? prisma.shareLink.createMany({
+          data: missing.map((c) => ({ token: randomBytes(24).toString("base64url"), rideId, contactId: c.id, expiresAt })),
+        })
+      : Promise.resolve(),
+  ]);
   return prisma.shareLink.findMany({ where: { rideId } });
 }
 

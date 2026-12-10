@@ -1,10 +1,12 @@
 import { prisma } from "@/lib/db";
+import { getUser } from "@/lib/auth";
 import { HttpError, body, handle, ok, requireUser } from "@/lib/http";
 import { isValidUpiId } from "@/lib/upi";
 export const dynamic = "force-dynamic";
 export const GET = handle(async () => {
-  const u = await requireUser();
-  const contacts = u.role === "PASSENGER" ? await prisma.trustedContact.findMany({ where: { userId: u.id }, orderBy: { name: "asc" } }) : [];
+  const u = await getUser(true);
+  if (!u) throw new HttpError(401, "Please log in.");
+  const contacts = u.role === "PASSENGER" && "contacts" in u ? u.contacts : [];
   return ok({ user: { id: u.id, name: u.name, email: u.email, phone: u.phone, role: u.role, vehiclePlate: u.vehiclePlate, vehicleModel: u.vehicleModel, vehicleColor: u.vehicleColor, upiId: u.upiId }, contacts });
 });
 

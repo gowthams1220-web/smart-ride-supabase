@@ -86,14 +86,16 @@ export async function transition(rideId: string, to: string, actor: { id: string
 }
 
 /** Full view for the passenger / driver screens. */
-export async function rideView(rideId: string) {
+export async function rideView(rideId: string, forDriver = false) {
   const ride = await prisma.ride.findUnique({
     where: { id: rideId },
     include: {
       passenger: { select: { id: true, name: true, phone: true } },
       driver: { select: { id: true, name: true, phone: true, vehicleModel: true, vehicleColor: true, vehiclePlate: true, upiId: true } },
-      links: { include: { contact: true } },
-      escalations: { orderBy: { createdAt: "desc" } },
+      ...(forDriver ? {} : {
+        links: { include: { contact: true } },
+        escalations: { orderBy: { createdAt: "desc" } },
+      }),
     },
   });
   if (!ride) return null;
@@ -105,15 +107,21 @@ export async function rideView(rideId: string) {
       ride.deviationState = "CONTACTS_ALERTED";
     }
   }
-  const [driverPing, passengerPing, alerts, trail] = await Promise.all([
-    prisma.locationPing.findFirst({ where: { rideId, source: "DRIVER" }, orderBy: { at: "desc" } }),
-    prisma.locationPing.findFirst({ where: { rideId, source: "PASSENGER" }, orderBy: { at: "desc" } }),
-    prisma.alert.findMany({ where: { rideId }, orderBy: { createdAt: "desc" }, take: 60, include: { contact: { select: { name: true, phone: true } } } }),
-    prisma.locationPing.findMany({ where: { rideId, source: "DRIVER" }, orderBy: { at: "desc" }, take: 40, select: { lat: true, lng: true, at: true } }),
+  const [driverPings, passengerPing, alerts] = await Promise.all([
+    prisma.locationPing.findMany({ where: { rideId, source: "DRIVER" }, orderBy: { at: "desc" }, take: 40, select: { lat: true, lng: true, accuracy: true, at: true } }),
+    forDriver ? Promise.resolve(null) : prisma.locationPing.findFirst({ where: { rideId, source: "PASSENGER" }, orderBy: { at: "desc" } }),
+    forDriver ? Promise.resolve([]) : prisma.alert.findMany({ where: { rideId }, orderBy: { createdAt: "desc" }, take: 60, include: { contact: { select: { name: true, phone: true } } } }),
   ]);
+  const driverPing = driverPings[0] ?? null;
+  const trail = driverPings.map((p) => ({ lat: p.lat, lng: p.lng, at: p.at })).reverse();
   return {
-    ride: { ...ride, paidAmount: ride.paidAmount != null ? Number(ride.paidAmount) : null },
-    driverPing, passengerPing, alerts, trail: trail.reverse(), promptTimeoutS: PROMPT_TIMEOUT_S(),
+    ride: {
+      ...ride,
+      links: "links" in ride ? ride.links : [],
+      escalations: "escalations" in ride ? ride.escalations : [],
+      paidAmount: ride.paidAmount != null ? Number(ride.paidAmount) : null,
+    },
+    driverPing, passengerPing, alerts, trail, promptTimeoutS: PROMPT_TIMEOUT_S(),
   };
 }
 

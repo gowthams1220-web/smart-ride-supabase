@@ -18,20 +18,24 @@ type RideRow = { id: string; status: string; pickupAddress: string; dropAddress:
 type PayOption = "UPI_POSTPAID" | "UPI_PREPAID" | "CASH_POSTPAID";
 
 function PlaceField({ label, value, onPick, onActive, active }: { label: string; value?: Pt; onPick: (p: Pt) => void; onActive: () => void; active: boolean }) {
-  const [q, setQ] = useState("");
+  const [q, setQ] = useState(value?.address || "");
   const [res, setRes] = useState<{ display_name: string; lat: string; lon: string }[]>([]);
+  const [searching, setSearching] = useState(false);
   const [searchErr, setSearchErr] = useState("");
+  useEffect(() => { setQ(value?.address || ""); }, [value?.address]);
+
   async function search() {
-    if (q.trim().length < 3) return;
+    if (q.trim().length < 3 || searching) return;
     if (typeof navigator !== "undefined" && !navigator.onLine) {
       setRes([]);
       setSearchErr("Internet connection is required to search places.");
       return;
     }
     setSearchErr("");
+    setSearching(true);
     try {
-      const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=5&countrycodes=in&q=${encodeURIComponent(q)}`, {
-        signal: AbortSignal.timeout(6000),
+      const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=5&countrycodes=in&q=${encodeURIComponent(q.trim())}`, {
+        signal: AbortSignal.timeout(5000),
       });
       if (!r.ok) throw new Error(`Search unavailable (${r.status})`);
       const rows = await r.json();
@@ -41,20 +45,22 @@ function PlaceField({ label, value, onPick, onActive, active }: { label: string;
     } catch {
       setRes([]);
       setSearchErr("Place search unavailable (check internet or tap the map instead).");
+    } finally {
+      setSearching(false);
     }
   }
   return (
     <div>
       <label>{label}</label>
       <div className="row" style={{ flexWrap: "nowrap" }}>
-        <input value={q || value?.address || ""} onFocus={onActive} onChange={(e) => { setQ(e.target.value); setSearchErr(""); }} onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), search())} placeholder="Search a place or tap the map" aria-label={label} />
-        <button type="button" className="btn secondary" onClick={search}>Search</button>
+        <input value={q} onFocus={onActive} onChange={(e) => { setQ(e.target.value); setSearchErr(""); }} onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), search())} placeholder="Search a place or tap the map" aria-label={label} />
+        <button type="button" className="btn secondary" disabled={searching || q.trim().length < 3} onClick={search}>{searching ? "..." : "Search"}</button>
       </div>
       {active && <small>Tap the map to drop a pin for this field.</small>}
       {searchErr && <small style={{ color: "var(--danger)" }}>{searchErr}</small>}
       {res.length > 0 && (
         <div className="results">
-          {res.map((r, i) => <button key={i} type="button" onClick={() => { onPick({ lat: +r.lat, lng: +r.lon, address: r.display_name }); setQ(""); setRes([]); setSearchErr(""); }}>{r.display_name}</button>)}
+          {res.map((r, i) => <button key={i} type="button" onClick={() => { onPick({ lat: +r.lat, lng: +r.lon, address: r.display_name }); setQ(r.display_name); setRes([]); setSearchErr(""); }}>{r.display_name}</button>)}
         </div>
       )}
     </div>
@@ -70,7 +76,7 @@ export default function Passenger() {
   const [loaded, setLoaded] = useState(false);
   const [pickup, setPickup] = useState<Pt>(); const [drop, setDrop] = useState<Pt>();
   const [active, setActive] = useState<"pickup" | "drop">("pickup");
-  const [est, setEst] = useState<Est | null>(null); const [estErr, setEstErr] = useState(""); const [estNonce, setEstNonce] = useState(0);
+  const [est, setEst] = useState<Est | null>(null); const [estLoading, setEstLoading] = useState(false); const [estErr, setEstErr] = useState(""); const [estNonce, setEstNonce] = useState(0);
   const [vehicle, setVehicle] = useState("MINI");
   const [payOption, setPayOption] = useState<PayOption>("UPI_POSTPAID");
   const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
@@ -95,11 +101,13 @@ export default function Passenger() {
 
   useEffect(() => {
     setEst(null); setEstErr("");
-    if (!pickup || !drop) return;
+    if (!pickup || !drop) { setEstLoading(false); return; }
     let cancelled = false;
+    setEstLoading(true);
     api("/api/fare/estimate", "POST", { pickup, drop })
       .then((d) => { if (!cancelled) { setEst(d); setEstErr(""); } })
-      .catch((e) => { if (!cancelled) setEstErr(e instanceof Error ? e.message : "Could not calculate fare estimate."); });
+      .catch((e) => { if (!cancelled) setEstErr(e instanceof Error ? e.message : "Could not calculate fare estimate."); })
+      .finally(() => { if (!cancelled) setEstLoading(false); });
     return () => { cancelled = true; };
   }, [pickup, drop, estNonce]);
 
@@ -234,7 +242,7 @@ export default function Passenger() {
               </div>
             ) : (
               <div className="card">
-                <p className="muted">Choose pickup and drop to see an itemised fare before you book.</p>
+                <p className="muted">{estLoading ? "Calculating route and fare estimate..." : "Choose pickup and drop to see an itemised fare before you book."}</p>
                 {estErr && (
                   <div className="row">
                     <p className="err" style={{ margin: 0 }}>{estErr}</p>

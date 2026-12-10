@@ -1,10 +1,8 @@
 import { prisma } from "@/lib/db";
-import { audit } from "@/lib/audit";
 import { HttpError, body, handle, ok, requireUser } from "@/lib/http";
 import { getRoutes } from "@/lib/routing";
 import { VEHICLES, VehicleType, computeFare, estimateTolls } from "@/lib/fare";
-import { ensureLinks } from "@/lib/notify";
-import { randomInt } from "crypto";
+import { randomBytes, randomInt } from "crypto";
 
 export const dynamic = "force-dynamic";
 
@@ -21,15 +19,20 @@ export const POST = handle(async (req: Request) => {
   if (paymentTiming !== "PREPAID" && paymentTiming !== "POSTPAID") throw new HttpError(400, "Choose pay before ride or pay after ride.");
   if (paymentTiming === "PREPAID" && paymentMethod !== "UPI") throw new HttpError(400, "Pay-before-ride requires UPI.");
   if (paymentTiming === "PREPAID" && !b.prepaidConfirmed) throw new HttpError(400, "Confirm upfront UPI payment before booking.");
-  if ((await prisma.trustedContact.count({ where: { userId: u.id } })) < 1) throw new HttpError(409, "Add at least one trusted contact before booking.");
-  const active = await prisma.ride.findFirst({ where: { passengerId: u.id, status: { in: ["REQUESTED", "ACCEPTED", "ARRIVED", "STARTED"] } } });
+
+  const [contacts, active, { routes }] = await Promise.all([
+    prisma.trustedContact.findMany({ where: { userId: u.id }, select: { id: true } }),
+    prisma.ride.findFirst({ where: { passengerId: u.id, status: { in: ["REQUESTED", "ACCEPTED", "ARRIVED", "STARTED"] } }, select: { id: true } }),
+    getRoutes([b.pickup.lat, b.pickup.lng], [b.drop.lat, b.drop.lng]),
+  ]);
+  if (contacts.length < 1) throw new HttpError(409, "Add at least one trusted contact before booking.");
   if (active) throw new HttpError(409, "You already have an active ride.");
 
-  const { routes } = await getRoutes([b.pickup.lat, b.pickup.lng], [b.drop.lat, b.drop.lng]);
   const km = routes[0].distanceM / 1000;
   const estimate = computeFare({ vehicle: b.vehicleType as VehicleType, distanceKm: km, tollsInr: estimateTolls(km), kind: "ESTIMATE" });
   const upiRef = (b.upiRef ?? "").trim().slice(0, 64) || null;
   const prepaid = paymentTiming === "PREPAID";
+  const expiresAt = new Date(Date.now() + 12 * 3600_000);
   const ride = await prisma.ride.create({
     data: {
       passengerId: u.id, vehicleType: b.vehicleType,
@@ -42,10 +45,10 @@ export const POST = handle(async (req: Request) => {
       paidAmount: prepaid ? estimate.total : null,
       paidAt: prepaid ? new Date() : null,
       upiRef: prepaid ? (upiRef ?? "UPI-PREPAID") : null,
+      links: { create: contacts.map((c) => ({ token: randomBytes(24).toString("base64url"), contactId: c.id, expiresAt })) },
+      audits: { create: { actor: `PASSENGER:${u.name}`, action: "RIDE_REQUESTED", meta: { estimateTotal: estimate.total, paymentMethod, paymentTiming, prepaid } as never } },
     },
   });
-  await ensureLinks(ride.id);
-  await audit(ride.id, `PASSENGER:${u.name}`, "RIDE_REQUESTED", { estimateTotal: estimate.total, paymentMethod, paymentTiming, prepaid });
   return ok({ id: ride.id }, 201);
 });
 
