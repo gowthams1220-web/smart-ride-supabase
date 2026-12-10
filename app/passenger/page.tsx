@@ -1,7 +1,7 @@
 "use client";
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import TopBar from "@/components/TopBar";
 import FareBreakdown, { FareT } from "@/components/FareBreakdown";
@@ -11,7 +11,7 @@ import { PLATFORM_UPI_ID, paymentSummary } from "@/lib/upi";
 
 const MapView = dynamic(() => import("@/components/MapView"), { ssr: false });
 
-type Pt = { lat: number; lng: number; address: string };
+type Pt = { lat: number; lng: number; address: string; accuracy?: number };
 type Est = { distanceKm: number; durationMin: number; routes: [number, number][][]; fallback: boolean; fares: Record<string, FareT> };
 type Contact = { id: string; name: string; phone: string };
 type RideRow = { id: string; status: string; pickupAddress: string; dropAddress: string; createdAt: string; estimateJson?: { total: number }; finalJson?: { total: number } | null; paymentMethod?: string; paymentTiming?: string; paymentStatus?: string; paidAmount?: number | null };
@@ -80,7 +80,30 @@ export default function Passenger() {
   const [vehicle, setVehicle] = useState("MINI");
   const [payOption, setPayOption] = useState<PayOption>("UPI_POSTPAID");
   const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
+  const [locating, setLocating] = useState(false);
+  const [locErr, setLocErr] = useState("");
+  const [locNote, setLocNote] = useState<{ text: string; warn?: boolean } | null>(null);
+  const geoWatchRef = useRef<number | null>(null);
+  const geoRefineTimerRef = useRef<number | null>(null);
+  const geoTimeoutRef = useRef<number | null>(null);
   const [cn, setCn] = useState(""); const [cp, setCp] = useState("");
+
+  const stopLocating = useCallback(() => {
+    if (geoWatchRef.current !== null && typeof navigator !== "undefined" && "geolocation" in navigator) {
+      navigator.geolocation.clearWatch(geoWatchRef.current);
+      geoWatchRef.current = null;
+    }
+    if (geoRefineTimerRef.current !== null) {
+      window.clearTimeout(geoRefineTimerRef.current);
+      geoRefineTimerRef.current = null;
+    }
+    if (geoTimeoutRef.current !== null) {
+      window.clearTimeout(geoTimeoutRef.current);
+      geoTimeoutRef.current = null;
+    }
+    setLocating(false);
+  }, []);
+  useEffect(() => () => stopLocating(), [stopLocating]);
 
   const refresh = useCallback(async () => {
     try {
@@ -111,37 +134,161 @@ export default function Passenger() {
     return () => { cancelled = true; };
   }, [pickup, drop, estNonce]);
 
-  function pin(lat: number, lng: number) {
+  function pin(
+    lat: number,
+    lng: number,
+    targetSlot?: "pickup" | "drop",
+    opts?: { accuracy?: number; skipReverse?: boolean; labelPrefix?: string },
+  ) {
     if (typeof navigator !== "undefined" && !navigator.onLine) {
       setErr("Internet connection is required to pick locations and estimate fares.");
       return;
     }
-    const slot = active;
-    const fallbackAddr = `Pinned location (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
-    const p = { lat, lng, address: fallbackAddr };
+    const slot = targetSlot ?? active;
+    if (!targetSlot && slot === "pickup") {
+      stopLocating();
+      setLocErr("");
+      setLocNote(null);
+    }
+    const prefix = opts?.labelPrefix ?? "Pinned location";
+    const fallbackAddr = `${prefix} (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+    const p: Pt = { lat, lng, address: fallbackAddr, ...(opts?.accuracy !== undefined ? { accuracy: opts.accuracy } : {}) };
     if (slot === "pickup") { setPickup(p); setActive("drop"); } else setDrop(p);
 
-    fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}`, { signal: AbortSignal.timeout(3000) })
+    if (opts?.skipReverse) return;
+
+    fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=18`, { signal: AbortSignal.timeout(5000) })
       .then((res) => (res.ok ? res.json() : null))
       .then((r) => {
         if (!r?.display_name) return;
-        const enriched = { lat, lng, address: String(r.display_name) };
-        if (slot === "pickup") setPickup((cur) => (cur && cur.lat === lat && cur.lng === lng ? enriched : cur));
-        else setDrop((cur) => (cur && cur.lat === lat && cur.lng === lng ? enriched : cur));
+        const addr = String(r.display_name);
+        if (slot === "pickup") {
+          setPickup((cur) => (cur && cur.lat === lat && cur.lng === lng ? { lat, lng, address: addr, ...(cur.accuracy !== undefined ? { accuracy: cur.accuracy } : {}) } : cur));
+        } else {
+          setDrop((cur) => (cur && cur.lat === lat && cur.lng === lng ? { lat, lng, address: addr } : cur));
+        }
       })
       .catch(() => {});
   }
   function useMyLocation() {
     if (!online || (typeof navigator !== "undefined" && !navigator.onLine)) {
-      setErr("Internet connection is required to detect your location.");
+      const msg = "Internet connection is required to detect your location.";
+      setLocErr(msg);
+      setErr(msg);
       return;
     }
-    if (!("geolocation" in navigator)) { setErr("Location unavailable in this browser. Search or tap the map instead."); return; }
-    navigator.geolocation.getCurrentPosition(
-      (p) => { setErr(""); setActive("pickup"); pin(p.coords.latitude, p.coords.longitude); },
-      () => setErr("Location permission denied. Search or tap the map instead."),
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 },
-    );
+    if (typeof window !== "undefined" && !window.isSecureContext) {
+      const msg = "Location access requires a secure HTTPS connection. Search or tap the map instead.";
+      setLocErr(msg);
+      setErr(msg);
+      return;
+    }
+    if (!("geolocation" in navigator)) {
+      const msg = "Location unavailable in this browser. Search or tap the map instead.";
+      setLocErr(msg);
+      setErr(msg);
+      return;
+    }
+
+    stopLocating();
+    setErr("");
+    setLocErr("");
+    setLocNote(null);
+    setLocating(true);
+
+    let best: GeolocationPosition | null = null;
+    let finished = false;
+
+    const finishWithBest = () => {
+      if (finished) return;
+      finished = true;
+      stopLocating();
+      if (!best) {
+        const msg = "Could not detect your current location. Check device Location settings, or search/tap the map instead.";
+        setLocErr(msg);
+        setErr(msg);
+        return;
+      }
+      const { latitude, longitude, accuracy } = best.coords;
+      pin(latitude, longitude, "pickup", { accuracy, labelPrefix: "Current location" });
+      if (Number.isFinite(accuracy) && accuracy > 1500) {
+        const km = Math.max(1.5, Math.round(accuracy / 100) / 10);
+        setLocNote({
+          warn: true,
+          text: `Approximate location (~${km} km accuracy, network/IP based). Search your street or tap your exact pickup spot on the map if needed.`,
+        });
+      } else {
+        const m = Number.isFinite(accuracy) && accuracy > 0 ? Math.round(accuracy) : null;
+        setLocNote({
+          text: m ? `Current location set (~${m} m accuracy).` : "Current location set.",
+        });
+      }
+    };
+
+    const failWithCode = (code: number) => {
+      const msg =
+        code === 1
+          ? "Location permission denied. Allow location access in your browser settings, or search/tap the map."
+          : code === 2
+            ? "Device location unavailable. Turn on GPS / device Location services, or search/tap the map."
+            : "Location request timed out. Try again or search/tap the map instead.";
+      setLocErr(msg);
+      setErr(msg);
+    };
+
+    geoTimeoutRef.current = window.setTimeout(() => {
+      if (finished) return;
+      if (best) finishWithBest();
+      else {
+        finished = true;
+        stopLocating();
+        failWithCode(3);
+      }
+    }, 12500);
+
+    try {
+      const watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          if (finished) return;
+          const acc = Number.isFinite(pos.coords.accuracy) ? pos.coords.accuracy : Infinity;
+          const bestAcc = best && Number.isFinite(best.coords.accuracy) ? best.coords.accuracy : Infinity;
+          if (!best || acc < bestAcc) {
+            best = pos;
+            if (acc <= 60) {
+              finishWithBest();
+              return;
+            }
+            pin(pos.coords.latitude, pos.coords.longitude, "pickup", {
+              accuracy: pos.coords.accuracy,
+              skipReverse: true,
+              labelPrefix: "Refining current location",
+            });
+            if (geoRefineTimerRef.current === null) {
+              geoRefineTimerRef.current = window.setTimeout(finishWithBest, 3500);
+            }
+          }
+        },
+        (geoErr) => {
+          if (finished) return;
+          if (best) {
+            finishWithBest();
+            return;
+          }
+          finished = true;
+          stopLocating();
+          failWithCode(geoErr.code);
+        },
+        { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 },
+      );
+      if (finished) navigator.geolocation.clearWatch(watchId);
+      else geoWatchRef.current = watchId;
+    } catch {
+      if (!finished) {
+        finished = true;
+        stopLocating();
+        failWithCode(2);
+      }
+    }
   }
   async function addContact(e: React.FormEvent) {
     e.preventDefault(); setErr("");
@@ -166,7 +313,10 @@ export default function Passenger() {
   }
 
   const liveRide = rides.find((r) => ["REQUESTED", "ACCEPTED", "ARRIVED", "STARTED"].includes(r.status));
-  const mapMarkers = [pickup && { pos: [pickup.lat, pickup.lng] as [number, number], color: "#0B7A75", label: "Pickup" }, drop && { pos: [drop.lat, drop.lng] as [number, number], color: "#C8102E", label: "Drop" }].filter(Boolean) as { pos: [number, number]; color: string; label: string }[];
+  const mapMarkers = [
+    pickup && { pos: [pickup.lat, pickup.lng] as [number, number], color: "#0B7A75", label: "Pickup", ...(pickup.accuracy ? { accuracy: pickup.accuracy } : {}) },
+    drop && { pos: [drop.lat, drop.lng] as [number, number], color: "#C8102E", label: "Drop" },
+  ].filter(Boolean) as { pos: [number, number]; color: string; label: string; accuracy?: number }[];
 
   return (
     <>
@@ -191,11 +341,26 @@ export default function Passenger() {
           <section>
             <div className="card">
               <h2>Where to?</h2>
-              <PlaceField label="Pickup" value={pickup} onPick={(p) => { setPickup(p); setActive("drop"); }} onActive={() => setActive("pickup")} active={active === "pickup"} />
-              <button type="button" className="btn secondary" style={{ marginTop: ".4rem" }} disabled={!online} onClick={useMyLocation}>Use my location</button>
+              <PlaceField label="Pickup" value={pickup} onPick={(p) => { stopLocating(); setLocErr(""); setLocNote(null); setPickup(p); setActive("drop"); }} onActive={() => setActive("pickup")} active={active === "pickup"} />
+              <div className="row" style={{ marginTop: ".4rem" }}>
+                <button type="button" className="btn secondary" disabled={!online || locating} onClick={useMyLocation}>
+                  {locating ? "Locating..." : "Use my location"}
+                </button>
+                {locating && (
+                  <button type="button" className="btn secondary sm" onClick={stopLocating}>
+                    Cancel
+                  </button>
+                )}
+              </div>
+              {locErr && <small role="alert" style={{ display: "block", marginTop: ".35rem", color: "var(--danger)" }}>{locErr}</small>}
+              {!locErr && locNote && (
+                <small role="status" style={{ display: "block", marginTop: ".35rem", color: locNote.warn ? "#9A5B00" : "#0B7A75" }}>
+                  {locNote.text}
+                </small>
+              )}
               <PlaceField label="Drop" value={drop} onPick={setDrop} onActive={() => setActive("drop")} active={active === "drop"} />
             </div>
-            <div className="map"><MapView height={300} onPick={pin} markers={mapMarkers} routes={est ? est.routes.map((c, i) => ({ coords: c, color: i === 0 ? "#2457D6" : "#8FA3D9", dashed: i > 0 })) : []} fitKey={`${pickup?.lat}${drop?.lat}${est ? 1 : 0}`} /></div>
+            <div className="map"><MapView height={300} onPick={pin} markers={mapMarkers} routes={est ? est.routes.map((c, i) => ({ coords: c, color: i === 0 ? "#2457D6" : "#8FA3D9", dashed: i > 0 })) : []} fitKey={`${pickup?.lat ?? ""},${pickup?.lng ?? ""}|${drop?.lat ?? ""},${drop?.lng ?? ""}|${est ? 1 : 0}`} /></div>
           </section>
           <section>
             {est ? (
