@@ -1,8 +1,7 @@
 import { prisma } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { HttpError, handle, ok, requireUser } from "@/lib/http";
-import { alertContacts } from "@/lib/notify";
-import { recordPassengerLocation, validCoords } from "@/lib/sos";
+import { alertContacts, recordLocation, validCoords } from "@/lib/notify";
 
 export const POST = handle(async (req: Request, { params }: { params: { id: string } }) => {
   const u = await requireUser("PASSENGER");
@@ -15,7 +14,7 @@ export const POST = handle(async (req: Request, { params }: { params: { id: stri
 
   const raw = await req.json().catch(() => null);
   const loc = validCoords(raw);
-  await recordPassengerLocation(ride.id, loc);
+  await recordLocation(ride.id, "PASSENGER", loc);
   const dispatch = await alertContacts(ride.id, "SHARE");
   await audit(ride.id, `PASSENGER:${u.name}`, "LIVE_LOCATION_SHARED", { hasCurrentLocation: !!loc });
   return ok({ ok: true, dispatch });

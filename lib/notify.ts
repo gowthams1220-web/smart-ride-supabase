@@ -3,6 +3,26 @@ import { prisma } from "./db";
 import { AlertKind, appUrl, buildAlertText, normalizePhoneDigits, smsUrl, toE164, whatsappUrl } from "./message";
 
 export type GatewayResult = { status: "SENT" | "FAILED" | "NOT_CONFIGURED"; detail: string };
+export type LocInput = { lat: number; lng: number; accuracy?: number };
+
+export function validCoords(v: unknown): LocInput | null {
+  if (!v || typeof v !== "object") return null;
+  const { lat, lng, accuracy } = v as { lat?: unknown; lng?: unknown; accuracy?: unknown };
+  if (typeof lat !== "number" || typeof lng !== "number" || !Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+  return {
+    lat,
+    lng,
+    ...(typeof accuracy === "number" && Number.isFinite(accuracy) && accuracy >= 0 ? { accuracy } : {}),
+  };
+}
+
+export async function recordLocation(rideId: string, source: "DRIVER" | "PASSENGER", loc: LocInput | null) {
+  if (!loc) return;
+  await prisma.locationPing.create({
+    data: { rideId, source, lat: loc.lat, lng: loc.lng, accuracy: loc.accuracy ?? null, at: new Date() },
+  });
+}
 export type ContactDispatch = {
   contactId: string;
   name: string;

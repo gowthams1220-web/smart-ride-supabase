@@ -1,7 +1,7 @@
 "use client";
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import TopBar from "@/components/TopBar";
 import HoldButton from "@/components/HoldButton";
 import FareBreakdown, { FareT } from "@/components/FareBreakdown";
@@ -34,6 +34,77 @@ const SOS_OPEN = ["ACTIVE", "ESCALATED_POLICE", "ESCALATED_AMBULANCE"];
 const chipClass = (s: string) => (["SENT", "LINK_LIVE", "FORWARDED"].includes(s) ? "ok" : ["FAILED"].includes(s) ? "bad" : "mid");
 const statusLabel: Record<string, string> = { LINK_LIVE: "Live link ready", SENT: "Sent", FAILED: "Failed", NOT_CONFIGURED: "Tap to send" };
 
+type DispatchItem = {
+  link: { id: string; contact: { name: string; phone: string } };
+  waSent: boolean;
+  smsSent: boolean;
+  waHref: string;
+  smsHref: string;
+};
+
+function QuickDispatchPanel({
+  mode,
+  shareLoc,
+  contacts,
+  contactItems,
+  allWaSent,
+  allSmsSent,
+  allContactsText,
+}: {
+  mode: "SOS" | "SHARE";
+  shareLoc: { lat: number; lng: number };
+  contacts: { name: string; phone: string }[];
+  contactItems: DispatchItem[];
+  allWaSent: boolean;
+  allSmsSent: boolean;
+  allContactsText: string;
+}) {
+  if (contacts.length === 0) return null;
+  const coords = `${shareLoc.lat.toFixed(5)}, ${shareLoc.lng.toFixed(5)}`;
+  return (
+    <div style={{ margin: ".6rem 0", padding: ".6rem", background: "rgba(255,255,255,.78)", borderRadius: 8 }}>
+      {allWaSent && allSmsSent ? (
+        <small style={{ color: "var(--ok)", fontWeight: 600 }}>
+          {mode === "SOS"
+            ? `SOS alert sent automatically via WhatsApp and SMS to every contact (${coords}).`
+            : `Live location automatically sent via WhatsApp and SMS to every trusted contact (${coords}).`}
+        </small>
+      ) : (
+        <>
+          <small style={{ display: "block", marginBottom: ".45rem" }}>
+            Current location ready ({coords}).{" "}
+            {allWaSent
+              ? "WhatsApp sent automatically. Tap SMS to send by text message:"
+              : "Tap WhatsApp or SMS to send immediately to your contacts:"}
+          </small>
+          {!allSmsSent && (
+            <div className="row" style={{ gap: ".4rem", marginBottom: ".45rem" }}>
+              <a className={mode === "SOS" ? "btn danger sm" : "btn sm"} href={smsUrl(contacts.map((c) => c.phone), allContactsText)}>
+                SMS all contacts now
+              </a>
+            </div>
+          )}
+          <div style={{ display: "flex", flexDirection: "column", gap: ".35rem" }}>
+            {contactItems.map((item) => (
+              <div key={item.link.id} className="row split" style={{ alignItems: "center", gap: ".4rem" }}>
+                <small style={{ margin: 0 }}><strong>{item.link.contact.name}</strong> ({item.link.contact.phone})</small>
+                <span className="row" style={{ gap: ".35rem" }}>
+                  <a className="btn secondary sm" href={item.waHref} target="_blank" rel="noreferrer">
+                    {item.waSent ? "WhatsApp (Sent)" : "WhatsApp"}
+                  </a>
+                  <a className="btn secondary sm" href={item.smsHref}>
+                    {item.smsSent ? "SMS (Sent)" : "SMS"}
+                  </a>
+                </span>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 export default function RidePage({ params }: { params: { id: string } }) {
   const [pollMs, setPollMs] = useState(3500);
   const { data, error, reload } = usePoll<View>(`/api/rides/${params.id}`, pollMs);
@@ -41,6 +112,15 @@ export default function RidePage({ params }: { params: { id: string } }) {
   const [now, setNow] = useState(Date.now());
   const [copied, setCopied] = useState(""); const [msg, setMsg] = useState(""); const [shareNotice, setShareNotice] = useState(""); const [payBusy, setPayBusy] = useState(false);
   const [sosBusy, setSosBusy] = useState(false); const [sosNotice, setSosNotice] = useState(""); const [sosDispatch, setSosDispatch] = useState<AlertDispatchSummary | null>(null);
+  const prevStatusRef = useRef<string | null>(null);
+  const autoSharedRideRef = useRef<string | null>(null);
+  const shareSnapshotRef = useRef<{
+    allWaSent: boolean;
+    allSmsSent: boolean;
+    firstWaHref: string;
+    hasPassengerPing: boolean;
+    last: ReturnType<typeof usePinger>["last"];
+  }>({ allWaSent: false, allSmsSent: false, firstWaHref: "", hasPassengerPing: false, last: null });
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
 
   const ride = data?.ride;
@@ -57,6 +137,35 @@ export default function RidePage({ params }: { params: { id: string } }) {
   const connDown = !online || isConnectionError(error);
   const canPing = !!ride && (["REQUESTED", "ACCEPTED", "ARRIVED", "STARTED"].includes(ride.status) || sosOpen);
   const { last, geoError } = usePinger(params.id, canPing, sosOpen ? 3000 : 6000);
+
+  useEffect(() => {
+    const status = ride?.status ?? null;
+    const rideId = ride?.id ?? null;
+    const prev = prevStatusRef.current;
+    prevStatusRef.current = status;
+    if (!rideId || status !== "STARTED" || prev === null || prev === "STARTED" || autoSharedRideRef.current === rideId) {
+      return;
+    }
+    autoSharedRideRef.current = rideId;
+    const snap = shareSnapshotRef.current;
+    if (!snap.hasPassengerPing) {
+      captureCurrentPosition(snap.last, 2500).then((loc) => {
+        if (loc) api(`/api/rides/${rideId}/ping`, "POST", loc, { timeoutMs: 8000 }).then(() => reload()).catch(() => {});
+      });
+    }
+    if (snap.allWaSent && snap.allSmsSent) {
+      setShareNotice("Trip started — live location sent automatically via WhatsApp and SMS to every trusted contact.");
+      return;
+    }
+    const launched = snap.firstWaHref && typeof window !== "undefined"
+      ? window.open(snap.firstWaHref, "_blank", "noopener,noreferrer")
+      : null;
+    setShareNotice(
+      launched
+        ? "Trip started! Opened WhatsApp with your live location link. Tap SMS below as well to send by text message."
+        : "Trip started! Tap WhatsApp or SMS below to send your live location to your trusted contacts now.",
+    );
+  }, [ride?.id, ride?.status, reload]);
 
   const handleSosDispatch = useCallback((d?: AlertDispatchSummary | null) => {
     if (!d) return;
@@ -230,6 +339,13 @@ export default function RidePage({ params }: { params: { id: string } }) {
     loc: shareLoc,
     link: firstTrackUrl,
   });
+  shareSnapshotRef.current = {
+    allWaSent,
+    allSmsSent,
+    firstWaHref: contactItems[0]?.waHref ?? "",
+    hasPassengerPing: !!data.passengerPing,
+    last,
+  };
 
   const prompt = ride.deviationState === "PASSENGER_PROMPTED" && ride.promptedAt;
   const left = prompt ? Math.max(0, data.promptTimeoutS - Math.round((now - new Date(ride.promptedAt!).getTime()) / 1000)) : 0;
@@ -361,44 +477,15 @@ export default function RidePage({ params }: { params: { id: string } }) {
                         {sosNotice}
                       </p>
                     )}
-                    {contacts.length > 0 && (
-                      <div style={{ margin: ".6rem 0", padding: ".6rem", background: "rgba(255,255,255,.75)", borderRadius: 8 }}>
-                        {allWaSent && allSmsSent ? (
-                          <small style={{ color: "var(--ok)", fontWeight: 600 }}>
-                            SOS alert sent automatically via WhatsApp and SMS to every contact ({shareLoc.lat.toFixed(5)}, {shareLoc.lng.toFixed(5)}).
-                          </small>
-                        ) : (
-                          <>
-                            <small style={{ display: "block", marginBottom: ".45rem" }}>
-                              Current location ready ({shareLoc.lat.toFixed(5)}, {shareLoc.lng.toFixed(5)}).{" "}
-                              {allWaSent ? "WhatsApp sent automatically." : "Tap WhatsApp or SMS to send immediately to your contacts:"}
-                            </small>
-                            {!allSmsSent && (
-                              <div className="row" style={{ gap: ".4rem", marginBottom: ".45rem" }}>
-                                <a className="btn danger sm" href={smsUrl(contacts.map((c) => c.phone), allContactsText)}>
-                                  SMS all contacts now
-                                </a>
-                              </div>
-                            )}
-                            <div style={{ display: "flex", flexDirection: "column", gap: ".35rem" }}>
-                              {contactItems.map((item) => (
-                                <div key={item.link.id} className="row split" style={{ alignItems: "center", gap: ".4rem" }}>
-                                  <small style={{ margin: 0 }}><strong>{item.link.contact.name}</strong> ({item.link.contact.phone})</small>
-                                  <span className="row" style={{ gap: ".35rem" }}>
-                                    <a className="btn secondary sm" href={item.waHref} target="_blank" rel="noreferrer">
-                                      {item.waSent ? "WhatsApp (Sent)" : "WhatsApp"}
-                                    </a>
-                                    <a className="btn secondary sm" href={item.smsHref}>
-                                      {item.smsSent ? "SMS (Sent)" : "SMS"}
-                                    </a>
-                                  </span>
-                                </div>
-                              ))}
-                            </div>
-                          </>
-                        )}
-                      </div>
-                    )}
+                    <QuickDispatchPanel
+                      mode="SOS"
+                      shareLoc={shareLoc}
+                      contacts={contacts}
+                      contactItems={contactItems}
+                      allWaSent={allWaSent}
+                      allSmsSent={allSmsSent}
+                      allContactsText={allContactsText}
+                    />
                     <button
                       className="btn danger"
                       disabled={connDown}
@@ -421,6 +508,21 @@ export default function RidePage({ params }: { params: { id: string } }) {
                     <MapAppLinks lat={best.lat} lng={best.lng} label="My Smart Ride location" timeIso={best.at.toISOString()} compact />
                   </div>
                 )}
+              </div>
+            )}
+
+            {ride.status === "STARTED" && !sosOpen && contacts.length > 0 && (
+              <div className="card warn">
+                <h2>Live location sharing</h2>
+                <QuickDispatchPanel
+                  mode="SHARE"
+                  shareLoc={shareLoc}
+                  contacts={contacts}
+                  contactItems={contactItems}
+                  allWaSent={allWaSent}
+                  allSmsSent={allSmsSent}
+                  allContactsText={allContactsText}
+                />
               </div>
             )}
 

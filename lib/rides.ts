@@ -2,7 +2,7 @@ import { prisma } from "./db";
 import { audit } from "./audit";
 import { HttpError } from "./http";
 import { PROMPT_TIMEOUT_S } from "./deviation";
-import { alertContacts, ensureLinks, latestLocation } from "./notify";
+import { LocInput, alertContacts, ensureLinks, latestLocation, recordLocation } from "./notify";
 import { Fare, VehicleType, computeFare, explainDifference } from "./fare";
 import { LatLng, haversine } from "./geo";
 
@@ -26,7 +26,7 @@ const NEXT: Record<string, { to: string; by: "DRIVER" | "PASSENGER" }[]> = {
   STARTED: [{ to: "COMPLETED", by: "DRIVER" }, { to: "CANCELLED", by: "PASSENGER" }, { to: "CANCELLED", by: "DRIVER" }],
 };
 
-export async function transition(rideId: string, to: string, actor: { id: string; role: "PASSENGER" | "DRIVER"; name: string }, otp?: string) {
+export async function transition(rideId: string, to: string, actor: { id: string; role: "PASSENGER" | "DRIVER"; name: string }, otp?: string, loc?: LocInput | null) {
   const ride = await prisma.ride.findUnique({ where: { id: rideId } });
   if (!ride) throw new HttpError(404, "Ride not found.");
   if (ride.passengerId !== actor.id && ride.driverId !== actor.id) throw new HttpError(403, "Not your ride.");
@@ -73,10 +73,15 @@ export async function transition(rideId: string, to: string, actor: { id: string
       data.promptedAt = null;
     }
   }
-  await prisma.ride.update({ where: { id: rideId }, data: data as never });
+  const updated = await prisma.ride.updateMany({ where: { id: rideId, status: ride.status }, data: data as never });
+  if (!updated.count) throw new HttpError(409, "Ride status already updated.");
   await audit(rideId, `${actor.role}:${actor.name}`, `STATUS_${to}`);
 
-  if (to === "STARTED") { await ensureLinks(rideId); await alertContacts(rideId, "SHARE"); }
+  if (to === "STARTED") {
+    await recordLocation(rideId, actor.role, loc ?? null);
+    await ensureLinks(rideId);
+    await alertContacts(rideId, "SHARE");
+  }
   if (to === "COMPLETED" || to === "CANCELLED") {
     // keep links alive only while an emergency is open; otherwise expire in 15 minutes
     if (ride.sosState === "NONE" || ride.sosState === "CANCELLED") {

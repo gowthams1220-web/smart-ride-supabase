@@ -3,7 +3,7 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import TopBar from "@/components/TopBar";
-import { api, ago, inr, isConnectionError, useOnline, usePinger, usePoll } from "@/lib/client";
+import { api, ago, captureCurrentPosition, inr, isConnectionError, useOnline, usePinger, usePoll } from "@/lib/client";
 import { LatLng } from "@/lib/geo";
 import { paymentSummary } from "@/lib/upi";
 
@@ -19,6 +19,7 @@ export default function DriverRide({ params }: { params: { id: string } }) {
   const { data, error, reload } = usePoll<V>(`/api/rides/${params.id}`, pollMs);
   const online = useOnline();
   const [err, setErr] = useState("");
+  const [moving, setMoving] = useState(false);
   const [payBusy, setPayBusy] = useState(false);
   const [otp, setOtp] = useState("");
 
@@ -36,8 +37,16 @@ export default function DriverRide({ params }: { params: { id: string } }) {
   const { last, geoError } = usePinger(params.id, active, 3000);
 
   async function move(to: string) {
+    if (moving) return;
     setErr("");
-    try { await api(`/api/rides/${params.id}/status`, "POST", { to, otp: to === "STARTED" ? otp : undefined }); if (to === "STARTED") setOtp(""); reload(); } catch (e) { setErr((e as Error).message); }
+    setMoving(true);
+    try {
+      const loc = to === "STARTED" ? await captureCurrentPosition(last, 2500) : null;
+      await api(`/api/rides/${params.id}/status`, "POST", { to, otp: to === "STARTED" ? otp : undefined, ...(loc ?? {}) });
+      if (to === "STARTED") setOtp("");
+      reload();
+    } catch (e) { setErr((e as Error).message); }
+    finally { setMoving(false); }
   }
   if (error && !ride) {
     return (
@@ -101,8 +110,8 @@ export default function DriverRide({ params }: { params: { id: string } }) {
                     <input id="otp" inputMode="numeric" maxLength={4} value={otp} onChange={(e) => setOtp(e.target.value.replace(/\D/g, ""))} placeholder="Ask the passenger" />
                   </div>
                 )}
-                {next && <button className="btn" disabled={connDown || (ride.status === "ARRIVED" && otp.length !== 4)} onClick={() => move(next.to)}>{next.label}</button>}
-                {["ACCEPTED", "ARRIVED", "STARTED"].includes(ride.status) && <button className="btn secondary" disabled={connDown} onClick={() => { if (ride.status !== "STARTED" || confirm("Cancel this trip in progress?")) move("CANCELLED"); }}>Cancel trip</button>}
+                {next && <button className="btn" disabled={moving || connDown || (ride.status === "ARRIVED" && otp.length !== 4)} onClick={() => move(next.to)}>{moving ? "Updating..." : next.label}</button>}
+                {["ACCEPTED", "ARRIVED", "STARTED"].includes(ride.status) && <button className="btn secondary" disabled={moving || connDown} onClick={() => { if (ride.status !== "STARTED" || confirm("Cancel this trip in progress?")) move("CANCELLED"); }}>Cancel trip</button>}
                 <Link href="/driver" className="btn secondary">Back to requests</Link>
               </div>
               <small>Waiting time starts when you press arrived and stops when you start the trip. The first 3 minutes are free.</small>
