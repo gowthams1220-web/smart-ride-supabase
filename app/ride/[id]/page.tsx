@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import TopBar from "@/components/TopBar";
 import HoldButton from "@/components/HoldButton";
+import QuickSosListener, { getQuickSosEnabled, setQuickSosEnabled } from "@/components/QuickSosListener";
 import FareBreakdown, { FareT } from "@/components/FareBreakdown";
 import MapAppLinks from "@/components/MapAppLinks";
 import UpiPaymentBox from "@/components/UpiPaymentBox";
@@ -17,7 +18,7 @@ type P = { lat: number; lng: number; accuracy: number | null; at: string };
 type Alert = { id: string; contactId?: string | null; type: string; channel: string; status: string; detail: string | null; createdAt: string; contact: { name: string; phone?: string | null } | null };
 type View = {
   ride: {
-    id: string; status: string; startOtp: string | null; sosState: string; deviationState: string; promptedAt: string | null; devScore: number | null; passengerId: string;
+    id: string; status: string; startOtp: string | null; sosState: string; sosReason?: string | null; deviationState: string; promptedAt: string | null; devScore: number | null; passengerId: string;
     pickupAddress: string; dropAddress: string; pickupLat: number; pickupLng: number; dropLat: number; dropLng: number;
     routeJson: [number, number][]; altRoutesJson: [number, number][][]; estimateJson: FareT; finalJson: FareT | null;
     paymentMethod?: string; paymentTiming?: string; paymentStatus?: string; paidAmount?: number | null; paidAt?: string | null; upiRef?: string | null;
@@ -105,6 +106,62 @@ function QuickDispatchPanel({
   );
 }
 
+function prepareContacts(
+  kind: "SOS" | "SHARE",
+  ride: View["ride"],
+  alerts: Alert[],
+  shareLoc: { lat: number; lng: number; at: Date },
+  origin: string,
+  sosDispatch: AlertDispatchSummary | null,
+) {
+  const kindAlerts = alerts.filter((a) => a.type === kind);
+  const matchContact = (a: Alert, l: View["ride"]["links"][number]) =>
+    a.contactId ? a.contactId === l.contact.id : a.contact?.name === l.contact.name;
+  const contactItems = ride.links.map((l) => {
+    const mineAll = alerts.filter((a) => matchContact(a, l));
+    const mineKind = kindAlerts.filter((a) => matchContact(a, l));
+    const lastWeb = mineKind.find((a) => a.channel === "WEB_LINK") ?? mineAll.find((a) => a.channel === "WEB_LINK");
+    const lastWa = mineKind.find((a) => a.channel === "WHATSAPP") ?? mineAll.find((a) => a.channel === "WHATSAPP");
+    const lastSms = mineKind.find((a) => a.channel === "SMS_GATEWAY") ?? mineAll.find((a) => a.channel === "SMS_GATEWAY");
+    const trackUrl = origin ? `${origin}/track/${l.token}` : `/track/${l.token}`;
+    const shareText = buildAlertText(kind, {
+      passenger: ride.passenger.name,
+      driverName: ride.driver?.name ?? "Pending driver assignment",
+      driverPhone: ride.driver?.phone ?? "-",
+      plate: ride.driver?.vehiclePlate ?? "-",
+      rideId: ride.id,
+      loc: shareLoc,
+      link: trackUrl,
+    });
+    const dispatched = kind === "SOS" ? sosDispatch?.contacts.find((c) => c.contactId === l.contact.id) : undefined;
+    return {
+      link: l,
+      lastWeb,
+      lastWa,
+      lastSms,
+      waSent: mineKind.find((a) => a.channel === "WHATSAPP")?.status === "SENT" || dispatched?.waStatus === "SENT",
+      smsSent: mineKind.find((a) => a.channel === "SMS_GATEWAY")?.status === "SENT" || dispatched?.smsStatus === "SENT",
+      trackUrl,
+      shareText,
+      waHref: whatsappUrl(l.contact.phone, shareText),
+      smsHref: smsUrl([l.contact.phone], shareText),
+    };
+  });
+  const allWaSent = contactItems.length > 0 && contactItems.every((c) => c.waSent);
+  const allSmsSent = contactItems.length > 0 && contactItems.every((c) => c.smsSent);
+  const firstTrackUrl = contactItems[0]?.trackUrl ?? "";
+  const allContactsText = buildAlertText(kind, {
+    passenger: ride.passenger.name,
+    driverName: ride.driver?.name ?? "Pending driver assignment",
+    driverPhone: ride.driver?.phone ?? "-",
+    plate: ride.driver?.vehiclePlate ?? "-",
+    rideId: ride.id,
+    loc: shareLoc,
+    link: firstTrackUrl,
+  });
+  return { contactItems, allWaSent, allSmsSent, allContactsText };
+}
+
 export default function RidePage({ params }: { params: { id: string } }) {
   const [pollMs, setPollMs] = useState(3500);
   const { data, error, reload } = usePoll<View>(`/api/rides/${params.id}`, pollMs);
@@ -112,6 +169,9 @@ export default function RidePage({ params }: { params: { id: string } }) {
   const [now, setNow] = useState(Date.now());
   const [copied, setCopied] = useState(""); const [msg, setMsg] = useState(""); const [shareNotice, setShareNotice] = useState(""); const [payBusy, setPayBusy] = useState(false);
   const [sosBusy, setSosBusy] = useState(false); const [sosNotice, setSosNotice] = useState(""); const [sosDispatch, setSosDispatch] = useState<AlertDispatchSummary | null>(null);
+  const [quickSosOn, setQuickSosOn] = useState(true);
+  const [localSosMode, setLocalSosMode] = useState<"MANUAL" | "QUIET_TAP" | null>(null);
+  const [quietPanelOpen, setQuietPanelOpen] = useState(false);
   const prevStatusRef = useRef<string | null>(null);
   const autoSharedRideRef = useRef<string | null>(null);
   const shareSnapshotRef = useRef<{
@@ -119,12 +179,17 @@ export default function RidePage({ params }: { params: { id: string } }) {
     allSmsSent: boolean;
     firstWaHref: string;
     hasPassengerPing: boolean;
+    sosOpen: boolean;
     last: ReturnType<typeof usePinger>["last"];
-  }>({ allWaSent: false, allSmsSent: false, firstWaHref: "", hasPassengerPing: false, last: null });
+  }>({ allWaSent: false, allSmsSent: false, firstWaHref: "", hasPassengerPing: false, sosOpen: false, last: null });
+  useEffect(() => { setQuickSosOn(getQuickSosEnabled()); }, []);
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
 
   const ride = data?.ride;
   const sosOpen = !!ride && SOS_OPEN.includes(ride.sosState);
+  const isQuietSos = sosOpen && (localSosMode === "QUIET_TAP" || ride?.sosReason === "QUIET_TAP");
+  const isLoudSos = sosOpen && !isQuietSos;
+  const toggleQuickSos = (next: boolean) => { setQuickSosOn(next); setQuickSosEnabled(next); };
   const paySummary = ride ? paymentSummary(ride) : null;
   const settled = !!ride && !!paySummary && !sosOpen && (
     (ride.status === "COMPLETED" && paySummary.balanceDue === 0) ||
@@ -153,6 +218,7 @@ export default function RidePage({ params }: { params: { id: string } }) {
         if (loc) api(`/api/rides/${rideId}/ping`, "POST", loc, { timeoutMs: 8000 }).then(() => reload()).catch(() => {});
       });
     }
+    if (snap.sosOpen) return;
     if (snap.allWaSent && snap.allSmsSent) {
       setShareNotice("Trip started — live location sent automatically via WhatsApp and SMS to every trusted contact.");
       return;
@@ -167,39 +233,36 @@ export default function RidePage({ params }: { params: { id: string } }) {
     );
   }, [ride?.id, ride?.status, reload]);
 
-  const handleSosDispatch = useCallback((d?: AlertDispatchSummary | null) => {
+  const handleSosDispatch = useCallback((d?: AlertDispatchSummary | null, mode: "MANUAL" | "QUIET_TAP" = "MANUAL") => {
     if (!d) return;
     setSosDispatch(d);
-    if (d.allWaSent && d.allSmsSent) {
-      setSosNotice("SOS sent automatically via WhatsApp and SMS with your current location.");
-      return;
-    }
-    const pendingWa = d.contacts.find((c) => c.waStatus !== "SENT");
-    const launched = pendingWa && typeof window !== "undefined"
-      ? window.open(pendingWa.whatsappUrl, "_blank", "noopener,noreferrer")
-      : null;
+    if (mode === "QUIET_TAP") return;
     setSosNotice(
-      launched
-        ? "Opened WhatsApp with your SOS + current location. Tap SMS below as well to send a text alert."
-        : "SOS active with your current location. Tap WhatsApp or SMS below to send immediately.",
+      d.allWaSent && d.allSmsSent
+        ? "SOS sent automatically via WhatsApp and SMS with your current location."
+        : "SOS active with your current location. Server SMS/WhatsApp gateways are not configured — tap WhatsApp or SMS below to send from your device.",
     );
   }, []);
 
-  const sendSos = useCallback(async () => {
-    setMsg("");
-    setSosNotice("");
+  const sendSos = useCallback(async (mode: "MANUAL" | "QUIET_TAP" = "MANUAL") => {
+    if (mode === "MANUAL") {
+      setMsg("");
+      setSosNotice("");
+    }
+    setLocalSosMode(mode);
     setSosBusy(true);
     try {
       const loc = await captureCurrentPosition(last, 4000);
       const res = await api<{ already?: boolean; dispatch?: AlertDispatchSummary | null }>(
         `/api/rides/${params.id}/sos`,
         "POST",
-        loc ?? {},
+        { ...(loc ?? {}), reason: mode },
       );
-      handleSosDispatch(res.dispatch);
+      handleSosDispatch(res.dispatch, mode);
       reload();
     } catch (e) {
-      setMsg(e instanceof ApiError ? e.message : "Internet connection is required to send SOS alerts.");
+      if (mode === "QUIET_TAP") setLocalSosMode(null);
+      else setMsg(e instanceof ApiError ? e.message : "Internet connection is required to send SOS alerts.");
     } finally {
       setSosBusy(false);
     }
@@ -209,6 +272,7 @@ export default function RidePage({ params }: { params: { id: string } }) {
     if (!ride) return;
     setMsg("");
     setSosNotice("");
+    setLocalSosMode("MANUAL");
     setSosBusy(true);
     try {
       const loc = await captureCurrentPosition(last, 3500);
@@ -217,7 +281,7 @@ export default function RidePage({ params }: { params: { id: string } }) {
         "POST",
         { answer: "HELP", ...(loc ?? {}) },
       );
-      handleSosDispatch(res.dispatch);
+      handleSosDispatch(res.dispatch, "MANUAL");
       reload();
     } catch (e) {
       setMsg((e as Error).message);
@@ -292,59 +356,27 @@ export default function RidePage({ params }: { params: { id: string } }) {
       : { lat: ride.pickupLat, lng: ride.pickupLng, at: new Date() };
   const contacts = ride.links.map((l) => l.contact);
   const pay = paymentSummary(ride);
-  const alertKind = sosOpen ? "SOS" : "SHARE";
-  const kindAlerts = data.alerts.filter((a) => a.type === alertKind);
-  const matchContact = (a: Alert, l: View["ride"]["links"][number]) =>
-    a.contactId ? a.contactId === l.contact.id : a.contact?.name === l.contact.name;
   const origin = typeof window !== "undefined" ? window.location.origin : "";
-  const contactItems = ride.links.map((l) => {
-    const mineAll = data.alerts.filter((a) => matchContact(a, l));
-    const mineKind = kindAlerts.filter((a) => matchContact(a, l));
-    const lastWeb = mineKind.find((a) => a.channel === "WEB_LINK") ?? mineAll.find((a) => a.channel === "WEB_LINK");
-    const lastWa = mineKind.find((a) => a.channel === "WHATSAPP") ?? mineAll.find((a) => a.channel === "WHATSAPP");
-    const lastSms = mineKind.find((a) => a.channel === "SMS_GATEWAY") ?? mineAll.find((a) => a.channel === "SMS_GATEWAY");
-    const trackUrl = origin ? `${origin}/track/${l.token}` : `/track/${l.token}`;
-    const shareText = buildAlertText(alertKind, {
-      passenger: ride.passenger.name,
-      driverName: ride.driver?.name ?? "Pending driver assignment",
-      driverPhone: ride.driver?.phone ?? "-",
-      plate: ride.driver?.vehiclePlate ?? "-",
-      rideId: ride.id,
-      loc: shareLoc,
-      link: trackUrl,
-    });
-    const dispatched = sosOpen ? sosDispatch?.contacts.find((c) => c.contactId === l.contact.id) : undefined;
-    return {
-      link: l,
-      lastWeb,
-      lastWa,
-      lastSms,
-      waSent: mineKind.find((a) => a.channel === "WHATSAPP")?.status === "SENT" || dispatched?.waStatus === "SENT",
-      smsSent: mineKind.find((a) => a.channel === "SMS_GATEWAY")?.status === "SENT" || dispatched?.smsStatus === "SENT",
-      trackUrl,
-      shareText,
-      waHref: whatsappUrl(l.contact.phone, shareText),
-      smsHref: smsUrl([l.contact.phone], shareText),
-    };
-  });
-  const allWaSent = contactItems.length > 0 && contactItems.every((c) => c.waSent);
-  const allSmsSent = contactItems.length > 0 && contactItems.every((c) => c.smsSent);
-  const firstTrackUrl = contactItems[0]?.trackUrl ?? "";
-  const allContactsText = buildAlertText(alertKind, {
-    passenger: ride.passenger.name,
-    driverName: ride.driver?.name ?? "Pending driver assignment",
-    driverPhone: ride.driver?.phone ?? "-",
-    plate: ride.driver?.vehiclePlate ?? "-",
-    rideId: ride.id,
-    loc: shareLoc,
-    link: firstTrackUrl,
-  });
+  const shareView = prepareContacts("SHARE", ride, data.alerts, shareLoc, origin, sosDispatch);
+  const sosView = sosOpen ? prepareContacts("SOS", ride, data.alerts, shareLoc, origin, sosDispatch) : null;
+  const mainView = isLoudSos && sosView ? sosView : shareView;
+  const { contactItems, allWaSent, allSmsSent, allContactsText } = mainView;
   shareSnapshotRef.current = {
-    allWaSent,
-    allSmsSent,
-    firstWaHref: contactItems[0]?.waHref ?? "",
+    allWaSent: shareView.allWaSent,
+    allSmsSent: shareView.allSmsSent,
+    firstWaHref: shareView.contactItems[0]?.waHref ?? "",
     hasPassengerPing: !!data.passengerPing,
+    sosOpen,
     last,
+  };
+
+  const cancelSosAction = () => {
+    if (!confirm("Cancel SOS? Your contacts will be told you cancelled.")) return;
+    setLocalSosMode(null);
+    setQuietPanelOpen(false);
+    setSosDispatch(null);
+    setSosNotice("");
+    call(`/api/rides/${ride.id}/sos`, "DELETE");
   };
 
   const prompt = ride.deviationState === "PASSENGER_PROMPTED" && ride.promptedAt;
@@ -357,12 +389,71 @@ export default function RidePage({ params }: { params: { id: string } }) {
     ...(best ? [{ pos: [best.lat, best.lng] as [number, number], color: "#FFB400", label: `You (${ago(best.at)})`, accuracy: best.accuracy ?? undefined }] : []),
   ];
 
-  const banner = sosOpen ? { c: "red", t: ride.sosState === "ACTIVE" ? "SOS is active. Your trusted contacts have been alerted silently." : `SOS is active. A contact asked for ${ride.sosState === "ESCALATED_POLICE" ? "police" : "an ambulance"}.` }
-    : ride.deviationState === "CONTACTS_ALERTED" ? { c: "amber", t: "Your contacts were told about a possible route deviation because you did not respond. Tap I'm OK if you are safe." }
-    : ride.sosState === "CANCELLED" ? { c: "green", t: "SOS cancelled. Your contacts were informed." } : { c: "", t: STATUS_TEXT[ride.status] };
+  const banner = isQuietSos
+    ? { c: "", t: STATUS_TEXT[ride.status] }
+    : sosOpen
+      ? { c: "red", t: ride.sosState === "ACTIVE" ? "SOS is active. Your trusted contacts have been alerted silently." : `SOS is active. A contact asked for ${ride.sosState === "ESCALATED_POLICE" ? "police" : "an ambulance"}.` }
+      : ride.deviationState === "CONTACTS_ALERTED"
+        ? { c: "amber", t: "Your contacts were told about a possible route deviation because you did not respond. Tap I'm OK if you are safe." }
+        : ride.sosState === "CANCELLED"
+          ? { c: "green", t: "SOS cancelled. Your contacts were informed." }
+          : { c: "", t: STATUS_TEXT[ride.status] };
 
   return (
     <>
+      <QuickSosListener
+        enabled={quickSosOn}
+        status={ride.status}
+        sosActive={sosOpen}
+        onTrigger={() => { void sendSos("QUIET_TAP"); }}
+      />
+      {isQuietSos && (
+        <>
+          <button
+            type="button"
+            className="quiet-sos-dot"
+            aria-label="SOS active"
+            aria-expanded={quietPanelOpen}
+            onClick={() => setQuietPanelOpen((o) => !o)}
+          />
+          {quietPanelOpen && sosView && (
+            <div className="quiet-sos-panel" role="dialog" aria-label="SOS active">
+              <div className="row split" style={{ marginBottom: ".4rem" }}>
+                <h2 style={{ margin: 0, fontSize: "1rem" }}>Contacts notified</h2>
+                <button type="button" className="btn secondary sm" onClick={() => setQuietPanelOpen(false)}>Close</button>
+              </div>
+              {contacts.length > 0 && (
+                <ul className="list" style={{ marginBottom: ".5rem" }}>
+                  {sosView.contactItems.map((item) => (
+                    <li key={item.link.id} className="row split" style={{ padding: ".35rem 0", fontSize: ".88rem" }}>
+                      <span><strong>{item.link.contact.name}</strong><small>{item.link.contact.phone}</small></span>
+                      <span>
+                        <span className={`chip ${chipClass(item.lastWeb?.status ?? "LINK_LIVE")}`}>
+                          {item.lastWeb ? (statusLabel[item.lastWeb.status] ?? item.lastWeb.status) : "Live link ready"}
+                        </span>{" "}
+                        {item.lastWa && <span className={`chip ${chipClass(item.lastWa.status)}`}>WA: {statusLabel[item.lastWa.status] ?? item.lastWa.status}</span>}{" "}
+                        {item.lastSms && <span className={`chip ${chipClass(item.lastSms.status)}`}>SMS: {statusLabel[item.lastSms.status] ?? item.lastSms.status}</span>}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <QuickDispatchPanel
+                mode="SOS"
+                shareLoc={shareLoc}
+                contacts={contacts}
+                contactItems={sosView.contactItems}
+                allWaSent={sosView.allWaSent}
+                allSmsSent={sosView.allSmsSent}
+                allContactsText={sosView.allContactsText}
+              />
+              <button type="button" className="btn danger" style={{ width: "100%", marginTop: ".35rem" }} disabled={connDown} onClick={cancelSosAction}>
+                Cancel SOS (I am safe)
+              </button>
+            </div>
+          )}
+        </>
+      )}
       <TopBar name={ride.passenger.name} home="/passenger" />
       <main className="page">
         {connDown && (
@@ -371,7 +462,7 @@ export default function RidePage({ params }: { params: { id: string } }) {
             <button type="button" className="btn secondary sm" onClick={reload}>Retry</button>
           </div>
         )}
-        <div className={`banner ${banner.c} ${sosOpen ? "pulse" : ""}`} role="status">{banner.t}</div>
+        <div className={`banner ${banner.c} ${isLoudSos ? "pulse" : ""}`} role="status">{banner.t}</div>
         <div className="row split" style={{ marginBottom: ".8rem" }}>
           <Link className="btn secondary" href="/passenger">Back to home</Link>
           {["REQUESTED", "ACCEPTED", "ARRIVED", "STARTED"].includes(ride.status) && (
@@ -462,41 +553,46 @@ export default function RidePage({ params }: { params: { id: string } }) {
 
           <section>
             {(live || sosOpen) && (
-              <div className={`card ${sosOpen ? "alert" : "warn"}`}>
+              <div className={`card ${isLoudSos ? "alert" : "warn"}`}>
                 <h2>Safety</h2>
-                {!sosOpen ? (
+                {!isLoudSos ? (
                   <>
-                    <HoldButton label={sosBusy ? "Sending SOS..." : "Hold for SOS"} hint="Hold for 1.5 seconds. Captures your current location and alerts all trusted contacts." holdMs={1500} onComplete={sendSos} disabled={ride.status === "REQUESTED" || connDown || sosBusy} />
+                    <HoldButton label={sosBusy ? "Sending SOS..." : "Hold for SOS"} hint="Hold for 1.5 seconds. Captures your current location and alerts all trusted contacts." holdMs={1500} onComplete={() => sendSos("MANUAL")} disabled={ride.status === "REQUESTED" || connDown || sosBusy} />
+                    <label className="toggle-row">
+                      <input
+                        type="checkbox"
+                        checked={quickSosOn}
+                        onChange={(e) => toggleQuickSos(e.target.checked)}
+                      />
+                      <span>Quick SOS (5 taps)</span>
+                    </label>
+                    {quickSosOn && (ride.status === "ACCEPTED" || ride.status === "ARRIVED") && !isQuietSos && (
+                      <small className="muted" style={{ marginTop: ".2rem" }}>
+                        Tip: tap 5 times quickly anywhere to send SOS quietly
+                      </small>
+                    )}
                     {connDown && <small className="err" style={{ textAlign: "center", marginTop: ".35rem" }}>Internet connection is required to send SOS alerts.</small>}
                   </>
                 ) : (
                   <>
                     <p>Contacts can see your live location and ask for police or an ambulance. Only you can cancel.</p>
                     {sosNotice && (
-                      <p style={{ margin: ".45rem 0", fontWeight: 600, color: allWaSent && allSmsSent ? "var(--ok)" : "var(--danger)" }} role="status">
+                      <p style={{ margin: ".45rem 0", fontWeight: 600, color: sosView && sosView.allWaSent && sosView.allSmsSent ? "var(--ok)" : "var(--danger)" }} role="status">
                         {sosNotice}
                       </p>
                     )}
-                    <QuickDispatchPanel
-                      mode="SOS"
-                      shareLoc={shareLoc}
-                      contacts={contacts}
-                      contactItems={contactItems}
-                      allWaSent={allWaSent}
-                      allSmsSent={allSmsSent}
-                      allContactsText={allContactsText}
-                    />
-                    <button
-                      className="btn danger"
-                      disabled={connDown}
-                      onClick={() => {
-                        if (confirm("Cancel SOS? Your contacts will be told you cancelled.")) {
-                          setSosDispatch(null);
-                          setSosNotice("");
-                          call(`/api/rides/${ride.id}/sos`, "DELETE");
-                        }
-                      }}
-                    >
+                    {sosView && (
+                      <QuickDispatchPanel
+                        mode="SOS"
+                        shareLoc={shareLoc}
+                        contacts={contacts}
+                        contactItems={sosView.contactItems}
+                        allWaSent={sosView.allWaSent}
+                        allSmsSent={sosView.allSmsSent}
+                        allContactsText={sosView.allContactsText}
+                      />
+                    )}
+                    <button className="btn danger" disabled={connDown} onClick={cancelSosAction}>
                       Cancel SOS (I am safe)
                     </button>
                   </>
@@ -518,10 +614,10 @@ export default function RidePage({ params }: { params: { id: string } }) {
                   mode="SHARE"
                   shareLoc={shareLoc}
                   contacts={contacts}
-                  contactItems={contactItems}
-                  allWaSent={allWaSent}
-                  allSmsSent={allSmsSent}
-                  allContactsText={allContactsText}
+                  contactItems={shareView.contactItems}
+                  allWaSent={shareView.allWaSent}
+                  allSmsSent={shareView.allSmsSent}
+                  allContactsText={shareView.allContactsText}
                 />
               </div>
             )}
@@ -540,14 +636,14 @@ export default function RidePage({ params }: { params: { id: string } }) {
                   )}
                 </span>
               </div>
-              {(ride.status === "STARTED" || sosOpen) && contacts.length > 0 && (
+              {(ride.status === "STARTED" || isLoudSos) && contacts.length > 0 && (
                 <small style={{ color: allWaSent && allSmsSent ? "var(--ok)" : "var(--ink)", marginBottom: ".45rem" }}>
                   {allWaSent && allSmsSent
                     ? "Live location and tracking links were automatically sent via WhatsApp and SMS to every contact's mobile number."
                     : "Trip live tracking is active. Tap WhatsApp or SMS next to any contact's mobile number to open a pre-filled message right away (or add Twilio / Meta WhatsApp API keys for silent server delivery)."}
                 </small>
               )}
-              {shareNotice && <small style={{ color: "var(--ok)", marginBottom: ".4rem" }}>{shareNotice}</small>}
+              {shareNotice && !isQuietSos && <small style={{ color: "var(--ok)", marginBottom: ".4rem" }}>{shareNotice}</small>}
               <table className="tbl"><tbody>
                 {contactItems.map((item) => {
                   const { link: l, lastWeb, lastWa, lastSms, trackUrl, shareText, waHref, smsHref } = item;
@@ -584,7 +680,7 @@ export default function RidePage({ params }: { params: { id: string } }) {
               </tbody></table>
             </div>
 
-            {ride.escalations.length > 0 && (
+            {!isQuietSos && ride.escalations.length > 0 && (
               <div className="card alert"><h2>Emergency requests</h2><ul className="list">{ride.escalations.map((e) => <li key={e.id}><strong>{e.service}</strong> <span className={`chip ${chipClass(e.status)}`}>{e.status}</span><small>{e.message} ({ago(e.createdAt)})</small></li>)}</ul></div>
             )}
 

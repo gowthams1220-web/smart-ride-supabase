@@ -67,14 +67,17 @@ export async function ensureLinks(rideId: string, hours = 12) {
   return prisma.shareLink.findMany({ where: { rideId } });
 }
 
-async function postTwilio(to: string, from: string, body: string): Promise<GatewayResult> {
+async function postTwilio(to: string, from: string, body: string, messagingServiceSid?: string): Promise<GatewayResult> {
   const sid = process.env.TWILIO_ACCOUNT_SID, token = process.env.TWILIO_AUTH_TOKEN;
-  if (!sid || !token || !from) return { status: "NOT_CONFIGURED", detail: "Twilio credentials not set." };
+  if (!sid || !token || (!from && !messagingServiceSid)) return { status: "NOT_CONFIGURED", detail: "Twilio credentials not set." };
   try {
+    const params = new URLSearchParams({ To: to, Body: body });
+    if (from) params.set("From", from);
+    else if (messagingServiceSid) params.set("MessagingServiceSid", messagingServiceSid);
     const res = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, {
       method: "POST",
       headers: { Authorization: "Basic " + Buffer.from(`${sid}:${token}`).toString("base64"), "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ To: to, From: from, Body: body }),
+      body: params,
       signal: AbortSignal.timeout(6000),
     });
     if (!res.ok) return { status: "FAILED", detail: `Gateway error ${res.status}` };
@@ -83,9 +86,9 @@ async function postTwilio(to: string, from: string, body: string): Promise<Gatew
 }
 
 export async function sendSms(to: string, body: string): Promise<GatewayResult> {
-  const sid = process.env.TWILIO_ACCOUNT_SID, token = process.env.TWILIO_AUTH_TOKEN, from = process.env.TWILIO_FROM;
-  if (!sid || !token || !from) return { status: "NOT_CONFIGURED", detail: `No SMS gateway configured for ${toE164(to)}. Use SMS tap fallback.` };
-  return postTwilio(toE164(to), from, body);
+  const sid = process.env.TWILIO_ACCOUNT_SID, token = process.env.TWILIO_AUTH_TOKEN, from = process.env.TWILIO_FROM ?? "", msgSid = process.env.TWILIO_MESSAGING_SERVICE_SID ?? "";
+  if (!sid || !token || (!from && !msgSid)) return { status: "NOT_CONFIGURED", detail: `No SMS gateway configured for ${toE164(to)}. Use SMS tap fallback.` };
+  return postTwilio(toE164(to), from, body, msgSid);
 }
 
 /** Automatically send a WhatsApp alert via Meta WhatsApp Cloud API or Twilio WhatsApp API when configured. */

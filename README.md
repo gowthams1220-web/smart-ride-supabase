@@ -55,7 +55,12 @@ See `DEPLOY.md` (Supabase, GitHub, Vercel).
 | Database | `prisma/schema.prisma`, `supabase/schema.sql` |
 | Privacy cleanup | `app/api/cron/cleanup`, `vercel.json` |
 
-## 6. Operational notes
+## 6. Quiet SOS
+- **How it works:** When enabled (**Quick SOS (5 taps)** is ON by default in the passenger Safety card), tapping 5 times quickly anywhere outside buttons, links, inputs, or Leaflet map controls triggers SOS without any confirmation dialog or loud banner—leaving only a small 8 px top-right dot (`SOS active`) to inspect contact delivery status or cancel.
+- **Browser scope & hardware limits:** Because Smart Ride runs inside your web browser, Quiet SOS works **only while the ride page is open and the phone screen is on**. A web app cannot detect the phone's physical power button, flashlight gestures, or taps when the screen is locked/off.
+- **Recommended device setting:** Also turn on your phone's built-in **Emergency SOS** (for example, pressing the power button 5 times in Android / iPhone settings) so you have hardware-level emergency calling even if the screen is off.
+
+## 7. Operational notes
 - **Active internet required:** offline mode is disabled because cab booking, route estimation, and live GPS location sharing require an internet connection.
 - **ERSS 112:** a third-party app cannot dispatch police or ambulances without official authorisation. Without ERSS credentials, the contact view provides manual 112 / 108 dial links (`MANUAL_REQUIRED`).
 - **WhatsApp / SMS gateways:** background automatic dispatch uses `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` / `TWILIO_FROM` / `TWILIO_WHATSAPP_FROM`, Meta `WHATSAPP_TOKEN` / `WHATSAPP_PHONE_NUMBER_ID`, or `ALERT_WEBHOOK_URL`. Without server credentials, the passenger view provides 1-tap `WhatsApp` and `SMS` deep links addressed to each contact's phone number.

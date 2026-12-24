@@ -359,6 +359,9 @@ export default function Passenger() {
                 </small>
               )}
               <PlaceField label="Drop" value={drop} onPick={setDrop} onActive={() => setActive("drop")} active={active === "drop"} />
+              <small className="muted" style={{ marginTop: ".6rem" }}>
+                Tip: tap 5 times quickly anywhere to send SOS quietly
+              </small>
             </div>
             <div className="map"><MapView height={300} onPick={pin} markers={mapMarkers} routes={est ? est.routes.map((c, i) => ({ coords: c, color: i === 0 ? "#2457D6" : "#8FA3D9", dashed: i > 0 })) : []} fitKey={`${pickup?.lat ?? ""},${pickup?.lng ?? ""}|${drop?.lat ?? ""},${drop?.lng ?? ""}|${est ? 1 : 0}`} /></div>
           </section>

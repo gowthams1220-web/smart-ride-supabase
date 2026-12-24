@@ -8,7 +8,12 @@ const ACTIVE = ["ACTIVE", "ESCALATED_POLICE", "ESCALATED_AMBULANCE"];
 export { recordLocation, validCoords };
 export type { LocInput };
 
-export async function startSos(rideId: string, passengerId: string, reason: "MANUAL" | "DEVIATION_HELP", loc?: LocInput | null) {
+export async function startSos(
+  rideId: string,
+  passengerId: string,
+  reason: "MANUAL" | "QUIET_TAP" | "DEVIATION_HELP",
+  loc?: LocInput | null,
+) {
   const ride = await prisma.ride.findUnique({ where: { id: rideId } });
   if (!ride) throw new HttpError(404, "Ride not found.");
   if (ride.passengerId !== passengerId) throw new HttpError(403, "Only the passenger can start SOS.");

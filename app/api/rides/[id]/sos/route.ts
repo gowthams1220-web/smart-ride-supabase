@@ -4,7 +4,8 @@ import { cancelSos, startSos, validCoords } from "@/lib/sos";
 export const POST = handle(async (req: Request, { params }: { params: { id: string } }) => {
   const u = await requireUser("PASSENGER");
   const raw = await req.json().catch(() => null);
-  return ok(await startSos(params.id, u.id, "MANUAL", validCoords(raw)));
+  const reason = raw && typeof raw === "object" && (raw as { reason?: unknown }).reason === "QUIET_TAP" ? "QUIET_TAP" : "MANUAL";
+  return ok(await startSos(params.id, u.id, reason, validCoords(raw)));
 });
 
 export const DELETE = handle(async (_req: Request, { params }: { params: { id: string } }) => {
