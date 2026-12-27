@@ -81,3 +81,10 @@ See `DEPLOY.md` (Supabase, GitHub, Vercel).
 - **WhatsApp / SMS gateways:** background automatic dispatch uses `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` (or `TWILIO_MESSAGING_SERVICE_SID`), `TWILIO_WHATSAPP_FROM`, `TWILIO_WHATSAPP_JOIN_CODE`, Meta `WHATSAPP_TOKEN` / `WHATSAPP_PHONE_NUMBER_ID`, or `ALERT_WEBHOOK_URL` (`DEPLOY.md` Step 6).
 - Real-time updates use polling (3s) over HTTPS.
 - Tolls use a placeholder formula (`Rs 65` per 30 km); public OSRM/Nominatim endpoints are for light usage.
+
+## 11. Frontend & backend resource protection
+- **What is enforced:**
+  - `next.config.mjs` sets `productionBrowserSourceMaps: false`, `poweredByHeader: false`, strips `console.log`/`debug` in production bundles, and attaches strict transport/resource isolation headers (`X-Frame-Options: DENY`, `Cross-Origin-Resource-Policy: same-origin`, `Cross-Origin-Opener-Policy: same-origin`, `X-Content-Type-Options: nosniff`).
+  - `middleware.ts` + `lib/security.ts` enforce `Content-Security-Policy` (`frame-ancestors 'none'`, blocking iframe embedding/wrapper clones), block cross-origin API reuse (`Origin`, `Referer`, `Sec-Fetch-Site`), block automated mirror tools (`HTTrack`, `SiteSucker`, `WebCopier`), apply edge rate limits (`/api/auth/login`, `/api/track/*`, `/api/*`), enforce `Cache-Control: no-store` + `X-Robots-Tag: noindex`, and verify the `sr_session` JWT at the edge before serving protected routes (`/passenger`, `/driver`, `/ride`, `/admin`) or protected APIs.
+  - `app/robots.ts` blocks indexing of app and API routes; Postgres Row Level Security (`supabase/schema.sql`, `scripts/enable-rls.ts`) blocks public Supabase anon API reads/writes.
+- **Honest browser boundary:** no web app can completely prevent someone from viewing rendered HTML/CSS, copying visible text, taking screenshots, or reading minified client JavaScript sent to their own browser. Keep your GitHub repository **Private** so server source code (`app/api/**`, `lib/**`, schema) stays hidden.
