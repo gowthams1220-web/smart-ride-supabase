@@ -25,9 +25,14 @@ model User {
   reviewedBy      String?
   reviewedAt      DateTime?        @db.Timestamptz(3)
   reviewNote      String?
-  upiId           String?
-  lastTestAlertAt DateTime?        @db.Timestamptz(3)
-  createdAt       DateTime         @default(now())
+  upiId             String?
+  lastTestAlertAt   DateTime?        @db.Timestamptz(3)
+  loginOtpId        String?
+  loginOtpHash      String?
+  loginOtpExpiresAt DateTime?        @db.Timestamptz(3)
+  loginOtpSentAt    DateTime?        @db.Timestamptz(3)
+  loginOtpAttempts  Int              @default(0)
+  createdAt         DateTime         @default(now())
   contacts        TrustedContact[]
   passengerRides  Ride[]           @relation("Passenger")
   driverRides     Ride[]           @relation("Driver")

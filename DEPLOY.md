@@ -75,13 +75,37 @@ Because websites cannot silently send SMS from your phone or press **Send** insi
 
 6. After redeploying, open the Passenger page, ask each trusted contact to save those SMS and WhatsApp numbers (and send the WhatsApp sandbox join code if applicable), then press **Send test alert** next to each contact to confirm both channels before booking a ride.
 
-## Step 7. Driver verification, Admin dashboard & safety checks
-1. **Create the first Admin:** ADMINS cannot sign up on the website. Set `ADMIN_PHONE` and `ADMIN_PASSWORD` (in `.env` locally or shell) and run:
+## Step 7. Login verification via Gmail / email (required on log in)
+Every login sends a 6-digit approval code to the user's email/Gmail (and SMS if Twilio SMS + phone number exist) before creating a session cookie.
+
+Choose **one** email provider and add it in Vercel (**Settings > Environment Variables**) then **Redeploy**:
+
+### Option A (Free, uses your own Gmail — no custom domain needed)
+1. Go to **script.google.com**, click **New project**, and paste:
+   ```javascript
+   function doPost(e) {
+     var data = JSON.parse(e.postData.contents || "{}");
+     var expected = "YOUR_WEBHOOK_SECRET"; // optional shared secret
+     if (expected && data.secret !== expected) {
+       return ContentService.createTextOutput(JSON.stringify({ ok: false, error: "Unauthorized" })).setMimeType(ContentService.MimeType.JSON);
+     }
+     GmailApp.sendEmail(data.to, data.subject, data.text, { htmlBody: data.html });
+     return ContentService.createTextOutput(JSON.stringify({ ok: true })).setMimeType(ContentService.MimeType.JSON);
+   }
+   ```
+2. Click **Deploy > New deployment > Web app**, set **Execute as: Me** and **Who has access: Anyone**, authorise Gmail once, and copy the `/exec` Web App URL.
+3. Add `EMAIL_WEBHOOK_URL` (the `/exec` URL) and `EMAIL_WEBHOOK_SECRET` (matching `YOUR_WEBHOOK_SECRET`) in Vercel.
+
+### Option B (Resend API)
+- Set `RESEND_API_KEY` (from resend.com) and `EMAIL_FROM` (e.g. `Smart Ride <alerts@yourdomain.com>`). Note: Resend's default `onboarding@resend.dev` sender only delivers to your own Resend account email until you verify a domain.
+
+## Step 8. Driver verification, Admin dashboard & safety checks
+1. **Create the first Admin:** ADMINS cannot sign up on the website. Set `ADMIN_PHONE`, `ADMIN_EMAIL` (use a real Gmail/email so login codes can be delivered), and `ADMIN_PASSWORD`, then run:
    ```
    npm run create-admin
    ```
-   Log in at `/` using `ADMIN_PHONE` and `ADMIN_PASSWORD` to open `/admin`.
-2. **Existing drivers:** If upgrading an older Supabase database, run `supabase/migrations/20261226_safety_and_driver_verification.sql` in the SQL Editor so existing drivers are marked `APPROVED` and new safety columns exist. New driver sign-ups start `PENDING` until approved on `/admin`.
+   Log in at `/` using `ADMIN_EMAIL` (or `ADMIN_PHONE`) and `ADMIN_PASSWORD`, then approve the Gmail OTP to open `/admin`.
+2. **Existing databases:** If upgrading an older Supabase database, run `supabase/migrations/20261226_safety_and_driver_verification.sql` and `supabase/migrations/20261227_login_verification.sql` in the SQL Editor (both use `IF NOT EXISTS`). New driver sign-ups start `PENDING` until approved on `/admin`.
 3. **Optional tuning:** Set `LONG_STOP_MINUTES="3"` in Vercel if you want a custom stationary-stop alert threshold (default `3` minutes).
 
 ## Run it on your own computer too (optional)

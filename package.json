@@ -6,7 +6,7 @@
     "dev": "next dev",
     "build": "prisma generate && next build",
     "start": "next start",
-    "test": "tsx tests/quiet-sos.test.ts && tsx tests/sos-channels.test.ts && tsx tests/safety-and-verification.test.ts",
+    "test": "tsx tests/quiet-sos.test.ts && tsx tests/sos-channels.test.ts && tsx tests/safety-and-verification.test.ts && tsx tests/login-security.test.ts",
     "create-admin": "tsx scripts/create-admin.ts",
     "postinstall": "prisma generate",
     "db:push": "prisma db push",

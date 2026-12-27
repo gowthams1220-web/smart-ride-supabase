@@ -73,6 +73,11 @@ async function main() {
       console.log(`Created admin user (${email} / ${phone}).`);
     }
     console.log("You can now log in at / with this phone number (or email) to open /admin.");
+    if (!process.env.ADMIN_EMAIL && email.endsWith("@admin.smartride.local")) {
+      console.log(
+        "Tip: set ADMIN_EMAIL to a real Gmail/email address so admin login approval codes can be delivered by email (or set Twilio SMS for ADMIN_PHONE).",
+      );
+    }
   } finally {
     await prisma.$disconnect();
   }

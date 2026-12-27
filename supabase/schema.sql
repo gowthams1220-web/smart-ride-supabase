@@ -21,6 +21,11 @@ CREATE TABLE "User" (
   "reviewNote" TEXT,
   "upiId" TEXT,
   "lastTestAlertAt" TIMESTAMPTZ(3),
+  "loginOtpId" TEXT,
+  "loginOtpHash" TEXT,
+  "loginOtpExpiresAt" TIMESTAMPTZ(3),
+  "loginOtpSentAt" TIMESTAMPTZ(3),
+  "loginOtpAttempts" INTEGER NOT NULL DEFAULT 0,
   "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT "User_pkey" PRIMARY KEY ("id")
 );
