@@ -1,11 +1,25 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { clearGpsQueue, enqueueGpsFix, readGpsQueue, saveLastGpsFix } from "./gpsQueue";
 
 export class ApiError extends Error { constructor(public status: number, message: string) { super(message); } }
 export class NetworkError extends Error { constructor(message = "Internet connection is required.") { super(message); } }
 
 export function isConnectionError(e: unknown): boolean {
   return e instanceof NetworkError || (e instanceof ApiError && e.status >= 500);
+}
+
+/** Detects low-bandwidth / 2G cellular connections via Network Information API when available. */
+export function isSlowConnection(): boolean {
+  try {
+    if (typeof navigator === "undefined") return false;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const conn = (navigator as any).connection;
+    if (!conn) return false;
+    return Boolean(conn.saveData) || conn.effectiveType === "slow-2g" || conn.effectiveType === "2g";
+  } catch {
+    return false;
+  }
 }
 
 let serverReachable = true;
@@ -20,7 +34,7 @@ function setServerReachable(ok: boolean) {
     return;
   }
   netFailures += 1;
-  // Wait for 2 consecutive transport failures (unless browser already reports offline) to avoid UI/GPS flapping on a slow packet.
+  // Wait for 2 consecutive transport failures (unless browser already reports offline) to avoid UI/GPS flapping on slow 2G packets.
   const hardOffline = typeof navigator !== "undefined" && navigator.onLine === false;
   if (!hardOffline && netFailures < 2) return;
   if (!serverReachable) return;
@@ -32,10 +46,12 @@ function setServerReachable(ok: boolean) {
 export async function api<T = any>(url: string, method = "GET", data?: unknown, opts?: { timeoutMs?: number }): Promise<T> {
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
     setServerReachable(false);
-    throw new NetworkError("Internet connection is required. Booking and live location do not work offline.");
+    throw new NetworkError("No internet connection.");
   }
+  const slow = isSlowConnection();
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), opts?.timeoutMs ?? 12000);
+  const defaultTimeout = slow ? 18000 : 12000;
+  const timer = setTimeout(() => ctrl.abort(), opts?.timeoutMs ?? defaultTimeout);
   let res: Response;
   try {
     res = await fetch(url, {
@@ -48,7 +64,7 @@ export async function api<T = any>(url: string, method = "GET", data?: unknown, 
   } catch (e) {
     setServerReachable(false);
     const timedOut = e instanceof Error && e.name === "AbortError";
-    throw new NetworkError(timedOut ? "Connection timed out. Active internet connection is required." : "No internet connection. Reconnect to mobile data or Wi-Fi.");
+    throw new NetworkError(timedOut ? "Slow connection timed out. Retrying automatically." : "No internet connection.");
   } finally {
     clearTimeout(timer);
   }
@@ -56,18 +72,24 @@ export async function api<T = any>(url: string, method = "GET", data?: unknown, 
   const j = await res.json().catch(() => ({}));
   if (res.status >= 502 && res.status <= 504) {
     setServerReachable(false);
-    throw new ApiError(res.status, j.error || "Server connection unavailable. Check your internet and try again.");
+    throw new ApiError(res.status, j.error || "Server temporarily unreachable on weak signal.");
   }
   setServerReachable(true);
   if (!res.ok) throw new ApiError(res.status, j.error || "Request failed");
   return j as T;
 }
 
+/**
+ * Polling hook with low-internet resilience: extends timeouts and applies bounded backoff
+ * on flaky/2G connections instead of flooding the radio.
+ */
 export function usePoll<T>(url: string | null, ms = 3500) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<ApiError | NetworkError | Error | null>(null);
+  const [slowNetwork, setSlowNetwork] = useState(false);
   const urlRef = useRef(url); urlRef.current = url;
   const msRef = useRef(ms); msRef.current = ms;
+  const errCountRef = useRef(0);
   const busy = useRef(false);
   const mounted = useRef(true);
 
@@ -75,15 +97,20 @@ export function usePoll<T>(url: string | null, ms = 3500) {
     if (!urlRef.current || busy.current) return;
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
       setServerReachable(false);
-      if (mounted.current) setError(new NetworkError("Internet connection is required."));
+      errCountRef.current = Math.min(4, errCountRef.current + 1);
+      if (mounted.current) setError(new NetworkError("No internet connection."));
       return;
     }
     busy.current = true;
     try {
-      const timeoutMs = Math.max(9000, (msRef.current || 3500) + 5000);
+      const slow = isSlowConnection();
+      if (mounted.current) setSlowNetwork(slow);
+      const timeoutMs = Math.max(slow ? 15000 : 10000, (msRef.current || 3500) + 6000);
       const next = await api<T>(urlRef.current, "GET", undefined, { timeoutMs });
+      errCountRef.current = 0;
       if (mounted.current) { setData(next); setError(null); }
     } catch (e) {
+      errCountRef.current = Math.min(4, errCountRef.current + 1);
       if (mounted.current) setError(e as Error);
     } finally {
       busy.current = false;
@@ -95,6 +122,14 @@ export function usePoll<T>(url: string | null, ms = 3500) {
     if (!url) return;
     let stop = false;
     let t: ReturnType<typeof setTimeout> | undefined;
+
+    const nextDelay = () => {
+      const slow = isSlowConnection();
+      const base = slow ? Math.max(ms, 5500) : ms;
+      if (errCountRef.current === 0) return base;
+      return Math.min(14000, Math.round(base * (1 + errCountRef.current * 0.6)));
+    };
+
     const schedule = () => {
       if (stop || ms <= 0) return;
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
@@ -104,9 +139,10 @@ export function usePoll<T>(url: string | null, ms = 3500) {
           await load();
         }
         schedule();
-      }, ms);
+      }, nextDelay());
     };
     const onOnline = () => {
+      errCountRef.current = 0;
       setServerReachable(true);
       if (!stop && document.visibilityState !== "hidden") {
         if (t) clearTimeout(t);
@@ -124,7 +160,7 @@ export function usePoll<T>(url: string | null, ms = 3500) {
     };
     const onOffline = () => {
       setServerReachable(false);
-      if (mounted.current) setError(new NetworkError("Internet connection is required."));
+      if (mounted.current) setError(new NetworkError("No internet connection."));
     };
     load().then(schedule);
     window.addEventListener("online", onOnline);
@@ -139,7 +175,7 @@ export function usePoll<T>(url: string | null, ms = 3500) {
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [url, ms, load]);
-  return { data, error, reload: load };
+  return { data, error, slowNetwork, reload: load };
 }
 
 export function useOnline() {
@@ -162,15 +198,20 @@ export function useOnline() {
   return browserOnline && reachable;
 }
 
-export type Fix = { lat: number; lng: number; accuracy: number; at: number };
+export type Fix = { lat: number; lng: number; accuracy: number; speed?: number | null; at: number };
 
 /** Capture the freshest available device GPS fix without rejecting when location is unavailable. */
 export async function captureCurrentPosition(
   fallback?: Fix | null,
   timeoutMs = 4000,
-): Promise<{ lat: number; lng: number; accuracy?: number } | null> {
+): Promise<{ lat: number; lng: number; accuracy?: number; speed?: number } | null> {
   if (fallback && Date.now() - fallback.at <= 5000) {
-    return { lat: fallback.lat, lng: fallback.lng, accuracy: fallback.accuracy };
+    return {
+      lat: fallback.lat,
+      lng: fallback.lng,
+      accuracy: fallback.accuracy,
+      ...(typeof fallback.speed === "number" && Number.isFinite(fallback.speed) ? { speed: fallback.speed } : {}),
+    };
   }
   if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
     return fallback ? { lat: fallback.lat, lng: fallback.lng, accuracy: fallback.accuracy } : null;
@@ -192,29 +233,59 @@ export async function captureCurrentPosition(
     (await ask({ enableHighAccuracy: true, maximumAge: 0, timeout: timeoutMs })) ??
     (await ask({ enableHighAccuracy: false, maximumAge: 30000, timeout: 1500 }));
   if (pos) {
-    return { lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy };
+    return {
+      lat: pos.coords.latitude,
+      lng: pos.coords.longitude,
+      accuracy: pos.coords.accuracy,
+      ...(typeof pos.coords.speed === "number" && Number.isFinite(pos.coords.speed) ? { speed: pos.coords.speed } : {}),
+    };
   }
   return fallback ? { lat: fallback.lat, lng: fallback.lng, accuracy: fallback.accuracy } : null;
 }
 
-/** Streams live GPS coordinates to the server while online (offline location mode disabled). */
+/**
+ * Streams live GPS coordinates to the server while online, keeps tracking device GPS locally when
+ * offline or on weak signal, buffers unsent fixes, and batch-uploads them when connection returns.
+ */
 export function usePinger(rideId: string, enabled: boolean, intervalMs: number) {
   const online = useOnline();
   const [last, setLast] = useState<Fix | null>(null);
   const [geoError, setGeoError] = useState<string | null>(null);
+  const [queuedCount, setQueuedCount] = useState(0);
+  const [flushingQueue, setFlushingQueue] = useState(false);
+  const [slowNetwork, setSlowNetwork] = useState(false);
   const fix = useRef<Fix | null>(null);
   const pushRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
-    if (!enabled || !("geolocation" in navigator)) return;
+    setQueuedCount(readGpsQueue(rideId).length);
+  }, [rideId]);
+
+  useEffect(() => {
+    if (!enabled || typeof navigator === "undefined" || !("geolocation" in navigator)) return;
     let cancelled = false;
     const onFix = (p: GeolocationPosition) => {
       if (cancelled) return;
       const first = !fix.current;
-      fix.current = { lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy, at: Date.now() };
-      setLast(fix.current);
+      const nextFix: Fix = {
+        lat: p.coords.latitude,
+        lng: p.coords.longitude,
+        accuracy: p.coords.accuracy,
+        speed: typeof p.coords.speed === "number" && Number.isFinite(p.coords.speed) ? p.coords.speed : null,
+        at: Date.now(),
+      };
+      fix.current = nextFix;
+      setLast(nextFix);
       setGeoError(null);
-      if (first) pushRef.current?.();
+      saveLastGpsFix(rideId, nextFix);
+
+      // Buffer immediately if offline right now so location history & SMS remain fresh.
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        const q = enqueueGpsFix(rideId, nextFix);
+        setQueuedCount(q.length);
+      } else if (first) {
+        pushRef.current?.();
+      }
     };
     const w = navigator.geolocation.watchPosition(
       onFix,
@@ -231,46 +302,93 @@ export function usePinger(rideId: string, enabled: boolean, intervalMs: number) 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (navigator as any).wakeLock?.request("screen").then((l: any) => (lock = l)).catch(() => {});
     return () => { cancelled = true; navigator.geolocation.clearWatch(w); lock?.release().catch(() => {}); };
-  }, [enabled]);
+  }, [enabled, rideId]);
 
   useEffect(() => {
-    if (!enabled || !online) { pushRef.current = null; return; }
+    if (!enabled) { pushRef.current = null; return; }
     let stopped = false;
     let sending = false;
     let refreshingGeo = false;
     let lastPushedAt = 0;
+
     const push = async () => {
-      if (stopped || sending || (typeof navigator !== "undefined" && !navigator.onLine)) return;
+      if (stopped || sending) return;
+      const slow = isSlowConnection();
+      setSlowNetwork(slow);
       const f = fix.current;
-      // If watchPosition stopped firing (e.g. stationary cab), request a fresh heartbeat fix.
+      // Heartbeat refresh for stationary cab GPS (runs even offline so SMS stays accurate!).
       if ((!f || Date.now() - f.at > 15000) && !refreshingGeo && typeof navigator !== "undefined" && "geolocation" in navigator) {
         refreshingGeo = true;
         navigator.geolocation.getCurrentPosition(
           (p) => {
             refreshingGeo = false;
             if (stopped) return;
-            fix.current = { lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy, at: Date.now() };
-            setLast(fix.current);
+            const nextFix: Fix = {
+              lat: p.coords.latitude,
+              lng: p.coords.longitude,
+              accuracy: p.coords.accuracy,
+              speed: typeof p.coords.speed === "number" && Number.isFinite(p.coords.speed) ? p.coords.speed : null,
+              at: Date.now(),
+            };
+            fix.current = nextFix;
+            setLast(nextFix);
             setGeoError(null);
+            saveLastGpsFix(rideId, nextFix);
+            if (typeof navigator !== "undefined" && navigator.onLine === false) {
+              setQueuedCount(enqueueGpsFix(rideId, nextFix).length);
+            }
           },
           () => { refreshingGeo = false; },
           { enableHighAccuracy: true, maximumAge: 5000, timeout: 8000 },
         );
       }
-      if (!f || f.at === lastPushedAt) return;
+
+      const offlineNow = !online || (typeof navigator !== "undefined" && navigator.onLine === false);
+      if (offlineNow) {
+        if (f && f.at !== lastPushedAt) {
+          lastPushedAt = f.at;
+          setQueuedCount(enqueueGpsFix(rideId, f).length);
+        }
+        return;
+      }
+
+      const queued = readGpsQueue(rideId);
+      const hasNewLive = !!f && f.at !== lastPushedAt;
+      if (!hasNewLive && queued.length === 0) return;
+
       sending = true;
-      lastPushedAt = f.at;
+      const sentAt = f?.at ?? lastPushedAt;
+      if (hasNewLive) lastPushedAt = sentAt;
+
       try {
-        await api(`/api/rides/${rideId}/ping`, "POST", { lat: f.lat, lng: f.lng, accuracy: f.accuracy }, { timeoutMs: 8000 });
-      } catch {
-        // Ignore single dropped tick; live GPS attempts on next interval while online.
+        if (queued.length > 0) {
+          setFlushingQueue(true);
+          const batch = hasNewLive && f ? [...queued, f] : queued;
+          await api(`/api/rides/${rideId}/ping`, "POST", { pings: batch }, { timeoutMs: slow ? 16000 : 10000 });
+          clearGpsQueue(rideId);
+          setQueuedCount(0);
+        } else if (f) {
+          await api(
+            `/api/rides/${rideId}/ping`,
+            "POST",
+            { lat: f.lat, lng: f.lng, accuracy: f.accuracy, ...(typeof f.speed === "number" ? { speed: f.speed } : {}), at: f.at },
+            { timeoutMs: slow ? 15000 : 9000 },
+          );
+        }
+      } catch (e) {
+        if (isConnectionError(e) && f) {
+          setQueuedCount(enqueueGpsFix(rideId, f).length);
+        }
       } finally {
         sending = false;
+        setFlushingQueue(false);
       }
     };
+
     pushRef.current = push;
     push();
-    const t = setInterval(push, intervalMs);
+    const effectiveInterval = isSlowConnection() ? Math.max(intervalMs, 7000) : intervalMs;
+    const t = setInterval(push, effectiveInterval);
     return () => {
       stopped = true;
       pushRef.current = null;
@@ -278,7 +396,7 @@ export function usePinger(rideId: string, enabled: boolean, intervalMs: number) 
     };
   }, [enabled, online, rideId, intervalMs]);
 
-  return { last, geoError };
+  return { last, geoError, queuedCount, flushingQueue, slowNetwork };
 }
 
 export const inr = (n: number) => `Rs ${n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;

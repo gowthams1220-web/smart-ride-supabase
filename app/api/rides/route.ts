@@ -2,6 +2,7 @@ import { prisma } from "@/lib/db";
 import { HttpError, body, handle, ok, requireUser } from "@/lib/http";
 import { getRoutes } from "@/lib/routing";
 import { VEHICLES, VehicleType, computeFare, estimateTolls } from "@/lib/fare";
+import { parseCheckInMinutes } from "@/lib/validation";
 import { randomBytes, randomInt } from "crypto";
 
 export const dynamic = "force-dynamic";
@@ -10,9 +11,24 @@ type Pt = { lat: number; lng: number; address?: string };
 
 export const POST = handle(async (req: Request) => {
   const u = await requireUser("PASSENGER");
-  const b = await body<{ pickup?: Pt; drop?: Pt; vehicleType?: string; paymentMethod?: string; paymentTiming?: string; prepaidConfirmed?: boolean; upiRef?: string }>(req);
+  const b = await body<{
+    pickup?: Pt;
+    drop?: Pt;
+    vehicleType?: string;
+    paymentMethod?: string;
+    paymentTiming?: string;
+    prepaidConfirmed?: boolean;
+    upiRef?: string;
+    checkInMinutes?: number | null;
+  }>(req);
   if (!b.pickup || !b.drop) throw new HttpError(400, "Pickup and drop are required.");
   if (!b.vehicleType || !(b.vehicleType in VEHICLES)) throw new HttpError(400, "Choose a vehicle type.");
+  let checkInMins: number | null = null;
+  try {
+    checkInMins = parseCheckInMinutes(b.checkInMinutes);
+  } catch (e) {
+    throw new HttpError(400, e instanceof Error ? e.message : "Invalid check-in time.");
+  }
   const paymentMethod = (b.paymentMethod || "UPI").toUpperCase();
   const paymentTiming = (b.paymentTiming || "POSTPAID").toUpperCase();
   if (paymentMethod !== "UPI" && paymentMethod !== "CASH") throw new HttpError(400, "Choose UPI or Cash.");
@@ -45,6 +61,7 @@ export const POST = handle(async (req: Request) => {
       paidAmount: prepaid ? estimate.total : null,
       paidAt: prepaid ? new Date() : null,
       upiRef: prepaid ? (upiRef ?? "UPI-PREPAID") : null,
+      checkInAt: checkInMins !== null ? new Date(Date.now() + checkInMins * 60_000) : null,
       links: { create: contacts.map((c) => ({ token: randomBytes(24).toString("base64url"), contactId: c.id, expiresAt })) },
       audits: { create: { actor: `PASSENGER:${u.name}`, action: "RIDE_REQUESTED", meta: { estimateTotal: estimate.total, paymentMethod, paymentTiming, prepaid } as never } },
     },
@@ -59,5 +76,11 @@ export const GET = handle(async () => {
     where, orderBy: { createdAt: "desc" }, take: 15,
     select: { id: true, status: true, pickupAddress: true, dropAddress: true, createdAt: true, estimateJson: true, finalJson: true, paymentMethod: true, paymentTiming: true, paymentStatus: true, paidAmount: true },
   });
-  return ok(rides.map((r) => ({ ...r, paidAmount: r.paidAmount != null ? Number(r.paidAmount) : null })));
+  return ok(
+    rides.map((r) => ({
+      ...r,
+      status: u.role === "DRIVER" && r.status === "COMPLETION_CHECK" ? "COMPLETED" : r.status,
+      paidAmount: r.paidAmount != null ? Number(r.paidAmount) : null,
+    })),
+  );
 });

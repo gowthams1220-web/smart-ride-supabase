@@ -55,6 +55,35 @@ git push -u origin main
 1. Open `https://YOUR-URL/api/health`. You want `"ok": true` and `"db": "connected, tables up to date"`.
 2. Open the site, create a Passenger account and a Driver account using **New here? Sign up**, add trusted contacts, and book a ride.
 
+## Step 6. Turn on automatic SMS & WhatsApp alerts (Twilio)
+Because websites cannot silently send SMS from your phone or press **Send** inside WhatsApp, automatic SOS and trip-start alerts are sent **by the server** using Smart Ride's Twilio numbers (never from the passenger's personal WhatsApp).
+
+1. Create an account at **twilio.com** and copy your **Account SID** and **Auth Token** from the Twilio Console.
+2. For **SMS**: get a Twilio SMS-capable phone number (`TWILIO_FROM`, e.g. `+14155550123`) or create a Messaging Service (`TWILIO_MESSAGING_SERVICE_SID`). Note: on a Twilio trial account you must verify each destination phone number before Twilio will send SMS to it.
+3. For **WhatsApp**: enable the **Twilio WhatsApp Sandbox** (or connect your WhatsApp Business sender) and copy the sender number into `TWILIO_WHATSAPP_FROM` (e.g. `+14155238886`).
+4. If you are using the Twilio WhatsApp Sandbox, copy its join phrase (e.g. `join happy-river`) into `TWILIO_WHATSAPP_JOIN_CODE` so Smart Ride can show the exact opt-in instruction on the Trusted Contacts card. Each trusted contact must send that join code once to the sandbox WhatsApp number before automated WhatsApp messages can reach them.
+5. Add these environment variables in Vercel (**Settings > Environment Variables**) and **Redeploy**:
+
+| Name | Example / Purpose |
+|---|---|
+| `TWILIO_ACCOUNT_SID` | `ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx` |
+| `TWILIO_AUTH_TOKEN` | Your Twilio Auth Token (kept secret on the server) |
+| `TWILIO_FROM` | `+14155550123` (or leave empty if using `TWILIO_MESSAGING_SERVICE_SID`) |
+| `TWILIO_MESSAGING_SERVICE_SID` | Optional `MGxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx` |
+| `TWILIO_WHATSAPP_FROM` | `+14155238886` (or `whatsapp:+14155238886`) |
+| `TWILIO_WHATSAPP_JOIN_CODE` | Optional sandbox opt-in code, e.g. `join happy-river` |
+
+6. After redeploying, open the Passenger page, ask each trusted contact to save those SMS and WhatsApp numbers (and send the WhatsApp sandbox join code if applicable), then press **Send test alert** next to each contact to confirm both channels before booking a ride.
+
+## Step 7. Driver verification, Admin dashboard & safety checks
+1. **Create the first Admin:** ADMINS cannot sign up on the website. Set `ADMIN_PHONE` and `ADMIN_PASSWORD` (in `.env` locally or shell) and run:
+   ```
+   npm run create-admin
+   ```
+   Log in at `/` using `ADMIN_PHONE` and `ADMIN_PASSWORD` to open `/admin`.
+2. **Existing drivers:** If upgrading an older Supabase database, run `supabase/migrations/20261226_safety_and_driver_verification.sql` in the SQL Editor so existing drivers are marked `APPROVED` and new safety columns exist. New driver sign-ups start `PENDING` until approved on `/admin`.
+3. **Optional tuning:** Set `LONG_STOP_MINUTES="3"` in Vercel if you want a custom stationary-stop alert threshold (default `3` minutes).
+
 ## Run it on your own computer too (optional)
 Put the **Session pooler** string (port 5432) in a local `.env` as `DATABASE_URL`, and set `AUTH_SECRET`. Then:
 ```

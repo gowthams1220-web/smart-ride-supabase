@@ -34,7 +34,7 @@ export default function DriverRide({ params }: { params: { id: string } }) {
   }, [settled]);
   const active = !!ride && ["ACCEPTED", "ARRIVED", "STARTED"].includes(ride.status);
   const routes = ride ? [ride.routeJson, ...ride.altRoutesJson] : [];
-  const { last, geoError } = usePinger(params.id, active, 3000);
+  const { last, geoError, queuedCount, flushingQueue, slowNetwork } = usePinger(params.id, active, 3000);
 
   async function move(to: string) {
     if (moving) return;
@@ -119,7 +119,9 @@ export default function DriverRide({ params }: { params: { id: string } }) {
             {active && (
               <div className="card warn">
                 <h2>Live GPS</h2>
-                <p style={{ margin: 0 }}>{online ? "Streaming live device GPS automatically every 3 seconds." : "Paused — active internet connection required to detect and send GPS location."}</p>
+                <p style={{ margin: 0 }}>{online ? "Streaming live device GPS automatically every 3 seconds." : "Offline / weak signal — saving GPS fixes locally and uploading automatically when signal returns."}</p>
+                {slowNetwork && online && <small style={{ marginTop: ".25rem" }}>Low internet detected — batching GPS points cleanly.</small>}
+                {queuedCount > 0 && <small style={{ marginTop: ".25rem" }}>{flushingQueue ? `Uploading ${queuedCount} saved GPS points...` : `${queuedCount} GPS point(s) queued offline for sync.`}</small>}
                 {geoError && <p className="err" style={{ marginBottom: 0 }}>Location error: {geoError}</p>}
                 <small style={{ marginTop: ".4rem" }}>Last GPS update: {ago(last?.at ?? data?.driverPing?.at)}. Keep this page open and screen awake.</small>
               </div>

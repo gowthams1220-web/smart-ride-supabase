@@ -1,6 +1,6 @@
 "use client";
 import "leaflet/dist/leaflet.css";
-import { Fragment, useEffect } from "react";
+import { Fragment, useEffect, useRef } from "react";
 import { CircleMarker, MapContainer, Polyline, TileLayer, Tooltip, useMap, useMapEvents } from "react-leaflet";
 import type { LatLngBoundsExpression, LatLngExpression } from "leaflet";
 
@@ -17,17 +17,47 @@ function Fit({ points, fitKey }: { points: [number, number][]; fitKey: string })
   }, [fitKey]);
   return null;
 }
+
+function Follow({ followPos, enabled }: { followPos?: [number, number] | null; enabled?: boolean }) {
+  const map = useMap();
+  const prevRef = useRef<string>("");
+  useEffect(() => {
+    if (!enabled || !followPos) return;
+    const key = `${followPos[0].toFixed(5)},${followPos[1].toFixed(5)}`;
+    if (key === prevRef.current) return;
+    prevRef.current = key;
+    map.panTo(followPos as LatLngExpression, { animate: true });
+  }, [followPos, enabled, map]);
+  return null;
+}
+
 function Picker({ onPick }: { onPick: (lat: number, lng: number) => void }) {
   useMapEvents({ click: (e) => onPick(e.latlng.lat, e.latlng.lng) });
   return null;
 }
 
-export default function MapView({ routes = [], markers = [], onPick, height = 320, fitKey = "static", fitPoints }: {
-  routes?: MapRoute[]; markers?: MapMarker[]; onPick?: (lat: number, lng: number) => void; height?: number; fitKey?: string; fitPoints?: [number, number][];
+export default function MapView({
+  routes = [],
+  markers = [],
+  onPick,
+  height = 320,
+  fitKey = "static",
+  fitPoints,
+  followPos = null,
+  follow = false,
+}: {
+  routes?: MapRoute[];
+  markers?: MapMarker[];
+  onPick?: (lat: number, lng: number) => void;
+  height?: number;
+  fitKey?: string;
+  fitPoints?: [number, number][];
+  followPos?: [number, number] | null;
+  follow?: boolean;
 }) {
   const pts = fitPoints ?? [...routes.flatMap((r) => r.coords), ...markers.map((m) => m.pos)];
   return (
-    <MapContainer center={[10.0746, 78.7803]} zoom={13} style={{ height, width: "100%" }} scrollWheelZoom>
+    <MapContainer center={[10.0746, 78.7803]} zoom={13} style={{ height, width: "100%", background: "#DCE5EA" }} scrollWheelZoom>
       <TileLayer attribution='&copy; OpenStreetMap contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
       {routes.map((r, i) => <Polyline key={i} positions={r.coords} pathOptions={{ color: r.color, weight: r.weight ?? 5, opacity: 0.85, dashArray: r.dashed ? "8 8" : undefined }} />)}
       {markers.map((m, i) => (
@@ -39,6 +69,7 @@ export default function MapView({ routes = [], markers = [], onPick, height = 32
         </Fragment>
       ))}
       <Fit points={pts} fitKey={fitKey} />
+      <Follow followPos={followPos} enabled={follow} />
       {onPick && <Picker onPick={onPick} />}
     </MapContainer>
   );

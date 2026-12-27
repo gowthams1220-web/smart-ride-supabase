@@ -9,20 +9,31 @@ datasource db {
 }
 
 model User {
-  id           String           @id @default(cuid())
-  email        String           @unique
-  phone        String?
-  name         String
-  passwordHash String           @default("")
-  role         String // PASSENGER | DRIVER
-  vehicleModel String?
-  vehicleColor String?
-  vehiclePlate String?
-  upiId        String?
-  createdAt    DateTime         @default(now())
-  contacts     TrustedContact[]
-  passengerRides Ride[]         @relation("Passenger")
-  driverRides    Ride[]         @relation("Driver")
+  id              String           @id @default(cuid())
+  email           String           @unique
+  phone           String?
+  name            String
+  passwordHash    String           @default("")
+  role            String // PASSENGER | DRIVER | ADMIN
+  vehicleModel    String?
+  vehicleColor    String?
+  vehiclePlate    String?          @unique
+  vehicleType     String? // AUTO | MINI | SEDAN | SUV
+  driverStatus    String? // PENDING | APPROVED | REJECTED | SUSPENDED
+  photo           String? // compressed JPEG data URL (<= 200 KB)
+  licenceNumber   String?
+  reviewedBy      String?
+  reviewedAt      DateTime?        @db.Timestamptz(3)
+  reviewNote      String?
+  upiId           String?
+  lastTestAlertAt DateTime?        @db.Timestamptz(3)
+  createdAt       DateTime         @default(now())
+  contacts        TrustedContact[]
+  passengerRides  Ride[]           @relation("Passenger")
+  driverRides     Ride[]           @relation("Driver")
+
+  @@index([driverStatus])
+  @@index([phone])
 }
 
 model TrustedContact {
@@ -41,7 +52,7 @@ model Ride {
   id              String    @id @default(cuid())
   passengerId     String
   driverId        String?
-  status          String    @default("REQUESTED") // REQUESTED|ACCEPTED|ARRIVED|STARTED|COMPLETED|CANCELLED
+  status          String    @default("REQUESTED") // REQUESTED|ACCEPTED|ARRIVED|STARTED|COMPLETION_CHECK|COMPLETED|CANCELLED
   vehicleType     String
   pickupLat       Float
   pickupLng       Float
@@ -68,15 +79,20 @@ model Ride {
   paidAt          DateTime? @db.Timestamptz(3)
   upiRef          String?
 
-  // deviation state machine
-  deviationState  String    @default("ON_ROUTE") // ON_ROUTE|SUSPECTED|PASSENGER_PROMPTED|CONTACTS_ALERTED
-  devSince        DateTime?
-  devStartDestM   Float?
-  devScore        Float?
-  candidateJson   Json?
-  promptedAt      DateTime?
+  // deviation & safety-check state machine
+  deviationState    String    @default("ON_ROUTE") // ON_ROUTE|SUSPECTED|PASSENGER_PROMPTED|CONTACTS_ALERTED
+  safetyReason      String? // DEVIATION | CHECK_IN | LONG_STOP | COMPLETION
+  devSince          DateTime?
+  devStartDestM     Float?
+  devScore          Float?
+  candidateJson     Json?
+  promptedAt        DateTime?
   contactsAlertedAt DateTime?
-  snoozeUntil     DateTime?
+  snoozeUntil       DateTime?
+  checkInAt         DateTime? @db.Timestamptz(3)
+  stopSince         DateTime? @db.Timestamptz(3)
+  stopLat           Float?
+  stopLng           Float?
 
   // SOS state machine
   sosState        String    @default("NONE") // NONE|ACTIVE|ESCALATED_POLICE|ESCALATED_AMBULANCE|CANCELLED
@@ -90,13 +106,13 @@ model Ride {
   startedAt       DateTime?
   completedAt     DateTime?
 
-  passenger User  @relation("Passenger", fields: [passengerId], references: [id])
-  driver    User? @relation("Driver", fields: [driverId], references: [id])
-  links     ShareLink[]
-  pings     LocationPing[]
-  alerts    Alert[]
+  passenger   User           @relation("Passenger", fields: [passengerId], references: [id])
+  driver      User?          @relation("Driver", fields: [driverId], references: [id])
+  links       ShareLink[]
+  pings       LocationPing[]
+  alerts      Alert[]
   escalations Escalation[]
-  audits    AuditLog[]
+  audits      AuditLog[]
 
   @@index([passengerId])
   @@index([driverId])
@@ -131,16 +147,18 @@ model LocationPing {
 }
 
 model Alert {
-  id        String          @id @default(cuid())
-  rideId    String
-  contactId String?
-  type      String // SHARE|SOS|SOS_CANCELLED|DEVIATION|DEVIATION_CLEARED|ESCALATION
-  channel   String // WEB_LINK|SMS_GATEWAY
-  status    String // LINK_LIVE|SENT|FAILED|NOT_CONFIGURED
-  detail    String?
-  createdAt DateTime        @default(now())
-  ride      Ride            @relation(fields: [rideId], references: [id], onDelete: Cascade)
-  contact   TrustedContact? @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  id          String          @id @default(cuid())
+  rideId      String
+  contactId   String?
+  type        String // SHARE|SOS|SOS_CANCELLED|DEVIATION|DEVIATION_CLEARED|ESCALATION
+  channel     String // WEB_LINK|SMS_GATEWAY|WHATSAPP
+  status      String // LINK_LIVE|SENT|DELIVERED|FAILED|NOT_CONFIGURED
+  detail      String?
+  providerSid String?
+  attempts    Int             @default(1)
+  createdAt   DateTime        @default(now())
+  ride        Ride            @relation(fields: [rideId], references: [id], onDelete: Cascade)
+  contact     TrustedContact? @relation(fields: [contactId], references: [id], onDelete: SetNull)
 
   @@index([rideId])
 }
@@ -162,13 +180,15 @@ model Escalation {
 }
 
 model AuditLog {
-  id        Int      @id @default(autoincrement())
-  rideId    String
-  actor     String
-  action    String
-  meta      Json?
-  createdAt DateTime @default(now())
-  ride      Ride     @relation(fields: [rideId], references: [id], onDelete: Cascade)
+  id           Int      @id @default(autoincrement())
+  rideId       String?
+  targetUserId String?
+  actor        String
+  action       String
+  meta         Json?
+  createdAt    DateTime @default(now())
+  ride         Ride?    @relation(fields: [rideId], references: [id], onDelete: Cascade)
 
   @@index([rideId])
+  @@index([targetUserId])
 }

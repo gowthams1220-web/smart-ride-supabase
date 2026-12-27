@@ -21,10 +21,12 @@ export function handle<A extends any[]>(fn: (...a: A) => Promise<Response>) {
   };
 }
 
-export async function requireUser(role?: "PASSENGER" | "DRIVER") {
+export async function requireUser(role?: "PASSENGER" | "DRIVER" | "ADMIN") {
   const user = await getUser();
   if (!user) throw new HttpError(401, "Please log in.");
-  if (role && user.role !== role) throw new HttpError(403, `This action is only for ${role.toLowerCase()}s.`);
+  if (role && user.role !== role) {
+    throw new HttpError(403, role === "ADMIN" ? "Admin access only." : `This action is only for ${role.toLowerCase()}s.`);
+  }
   return user;
 }
 

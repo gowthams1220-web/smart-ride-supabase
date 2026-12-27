@@ -12,7 +12,15 @@ CREATE TABLE "User" (
   "vehicleModel" TEXT,
   "vehicleColor" TEXT,
   "vehiclePlate" TEXT,
+  "vehicleType" TEXT,
+  "driverStatus" TEXT,
+  "photo" TEXT,
+  "licenceNumber" TEXT,
+  "reviewedBy" TEXT,
+  "reviewedAt" TIMESTAMPTZ(3),
+  "reviewNote" TEXT,
   "upiId" TEXT,
+  "lastTestAlertAt" TIMESTAMPTZ(3),
   "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT "User_pkey" PRIMARY KEY ("id")
 );
@@ -55,6 +63,7 @@ CREATE TABLE "Ride" (
   "paidAt" TIMESTAMPTZ(3),
   "upiRef" TEXT,
   "deviationState" TEXT NOT NULL DEFAULT 'ON_ROUTE',
+  "safetyReason" TEXT,
   "devSince" TIMESTAMP(3),
   "devStartDestM" DOUBLE PRECISION,
   "devScore" DOUBLE PRECISION,
@@ -62,6 +71,10 @@ CREATE TABLE "Ride" (
   "promptedAt" TIMESTAMP(3),
   "contactsAlertedAt" TIMESTAMP(3),
   "snoozeUntil" TIMESTAMP(3),
+  "checkInAt" TIMESTAMPTZ(3),
+  "stopSince" TIMESTAMPTZ(3),
+  "stopLat" DOUBLE PRECISION,
+  "stopLng" DOUBLE PRECISION,
   "sosState" TEXT NOT NULL DEFAULT 'NONE',
   "sosReason" TEXT,
   "sosStartedAt" TIMESTAMP(3),
@@ -109,6 +122,8 @@ CREATE TABLE "Alert" (
   "channel" TEXT NOT NULL,
   "status" TEXT NOT NULL,
   "detail" TEXT,
+  "providerSid" TEXT,
+  "attempts" INTEGER NOT NULL DEFAULT 1,
   "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT "Alert_pkey" PRIMARY KEY ("id"),
   CONSTRAINT "Alert_rideId_fkey" FOREIGN KEY ("rideId") REFERENCES "Ride"("id") ON DELETE CASCADE ON UPDATE CASCADE,
@@ -132,7 +147,8 @@ CREATE TABLE "Escalation" (
 
 CREATE TABLE "AuditLog" (
   "id" SERIAL NOT NULL,
-  "rideId" TEXT NOT NULL,
+  "rideId" TEXT,
+  "targetUserId" TEXT,
   "actor" TEXT NOT NULL,
   "action" TEXT NOT NULL,
   "meta" JSONB,
@@ -142,6 +158,9 @@ CREATE TABLE "AuditLog" (
 );
 
 CREATE UNIQUE INDEX "User_email_key" ON "User"("email");
+CREATE UNIQUE INDEX "User_vehiclePlate_key" ON "User"("vehiclePlate");
+CREATE INDEX "User_driverStatus_idx" ON "User"("driverStatus");
+CREATE INDEX "User_phone_idx" ON "User"("phone");
 CREATE INDEX "TrustedContact_userId_idx" ON "TrustedContact"("userId");
 CREATE INDEX "Ride_passengerId_idx" ON "Ride"("passengerId");
 CREATE INDEX "Ride_driverId_idx" ON "Ride"("driverId");
@@ -152,6 +171,7 @@ CREATE INDEX "LocationPing_rideId_source_at_idx" ON "LocationPing"("rideId", "so
 CREATE INDEX "Alert_rideId_idx" ON "Alert"("rideId");
 CREATE INDEX "Escalation_rideId_idx" ON "Escalation"("rideId");
 CREATE INDEX "AuditLog_rideId_idx" ON "AuditLog"("rideId");
+CREATE INDEX "AuditLog_targetUserId_idx" ON "AuditLog"("targetUserId");
 
 -- Security: no policies are created, so Supabase's public (anon) API cannot read or write these tables.
 -- The app connects with the database owner role, which is not affected.

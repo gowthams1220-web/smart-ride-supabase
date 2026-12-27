@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import TopBar from "@/components/TopBar";
 import FareBreakdown, { FareT } from "@/components/FareBreakdown";
 import UpiPaymentBox from "@/components/UpiPaymentBox";
+import type { PublicChannelInfo } from "@/lib/channels";
 import { ApiError, api, inr, isConnectionError, useOnline } from "@/lib/client";
 import { PLATFORM_UPI_ID, paymentSummary } from "@/lib/upi";
 
@@ -16,6 +17,18 @@ type Est = { distanceKm: number; durationMin: number; routes: [number, number][]
 type Contact = { id: string; name: string; phone: string };
 type RideRow = { id: string; status: string; pickupAddress: string; dropAddress: string; createdAt: string; estimateJson?: { total: number }; finalJson?: { total: number } | null; paymentMethod?: string; paymentTiming?: string; paymentStatus?: string; paidAmount?: number | null };
 type PayOption = "UPI_POSTPAID" | "UPI_PREPAID" | "CASH_POSTPAID";
+type TestChannelResult = { status: string; detail: string; attempts?: number; url: string };
+type TestAlertState = {
+  contactId: string;
+  phone: string;
+  reach: string;
+  sms: TestChannelResult;
+  whatsapp: TestChannelResult;
+};
+
+const chipTone = (s: string) => (["SENT", "DELIVERED"].includes(s) ? "ok" : s === "FAILED" ? "bad" : "mid");
+const channelLabel = (s: string) =>
+  s === "DELIVERED" ? "Delivered" : s === "SENT" ? "Sent" : s === "FAILED" ? "Failed" : "Not configured";
 
 function PlaceField({ label, value, onPick, onActive, active }: { label: string; value?: Pt; onPick: (p: Pt) => void; onActive: () => void; active: boolean }) {
   const [q, setQ] = useState(value?.address || "");
@@ -72,12 +85,14 @@ export default function Passenger() {
   const online = useOnline();
   const [me, setMe] = useState<{ name: string } | null>(null);
   const [contacts, setContacts] = useState<Contact[]>([]);
+  const [channels, setChannels] = useState<PublicChannelInfo | null>(null);
   const [rides, setRides] = useState<RideRow[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [pickup, setPickup] = useState<Pt>(); const [drop, setDrop] = useState<Pt>();
   const [active, setActive] = useState<"pickup" | "drop">("pickup");
   const [est, setEst] = useState<Est | null>(null); const [estLoading, setEstLoading] = useState(false); const [estErr, setEstErr] = useState(""); const [estNonce, setEstNonce] = useState(0);
   const [vehicle, setVehicle] = useState("MINI");
+  const [checkInMinutes, setCheckInMinutes] = useState("");
   const [payOption, setPayOption] = useState<PayOption>("UPI_POSTPAID");
   const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
   const [locating, setLocating] = useState(false);
@@ -87,6 +102,11 @@ export default function Passenger() {
   const geoRefineTimerRef = useRef<number | null>(null);
   const geoTimeoutRef = useRef<number | null>(null);
   const [cn, setCn] = useState(""); const [cp, setCp] = useState("");
+  const [testBusyId, setTestBusyId] = useState<string | null>(null);
+  const [testErr, setTestErr] = useState("");
+  const [testResults, setTestResults] = useState<Record<string, TestAlertState>>({});
+  const [nextTestAtMs, setNextTestAtMs] = useState<number | null>(null);
+  const [cooldownLeft, setCooldownLeft] = useState(0);
 
   const stopLocating = useCallback(() => {
     if (geoWatchRef.current !== null && typeof navigator !== "undefined" && "geolocation" in navigator) {
@@ -105,11 +125,32 @@ export default function Passenger() {
   }, []);
   useEffect(() => () => stopLocating(), [stopLocating]);
 
+  useEffect(() => {
+    if (!nextTestAtMs) { setCooldownLeft(0); return; }
+    const update = () => {
+      const rem = Math.max(0, Math.ceil((nextTestAtMs - Date.now()) / 1000));
+      setCooldownLeft(rem);
+      if (rem === 0) setNextTestAtMs(null);
+    };
+    update();
+    const id = window.setInterval(update, 500);
+    return () => window.clearInterval(id);
+  }, [nextTestAtMs]);
+
   const refresh = useCallback(async () => {
     try {
       const [m, r] = await Promise.all([api("/api/me"), api<RideRow[]>("/api/rides")]);
+      if (m.user.role === "ADMIN") return router.replace("/admin");
       if (m.user.role !== "PASSENGER") return router.replace("/driver");
-      setMe(m.user); setContacts(m.contacts); setRides(r); setLoaded(true); setErr("");
+      setMe(m.user);
+      setContacts(m.contacts);
+      if (m.channels) setChannels(m.channels);
+      if (m.testAlertRateLimit && !m.testAlertRateLimit.allowed && m.testAlertRateLimit.nextAllowedAt) {
+        setNextTestAtMs(new Date(m.testAlertRateLimit.nextAllowedAt).getTime());
+      }
+      setRides(r);
+      setLoaded(true);
+      setErr("");
     } catch (e) {
       if (e instanceof ApiError && (e.status === 401 || e.status === 403)) return router.replace("/");
       setErr(e instanceof Error ? e.message : "Could not load your dashboard.");
@@ -294,11 +335,31 @@ export default function Passenger() {
     e.preventDefault(); setErr("");
     try { await api("/api/contacts", "POST", { name: cn, phone: cp }); setCn(""); setCp(""); refresh(); } catch (e) { setErr((e as Error).message); }
   }
+  async function sendTestAlert(contactId: string) {
+    setTestErr("");
+    setTestBusyId(contactId);
+    try {
+      const res = await api<TestAlertState & { channels?: PublicChannelInfo; nextAllowedAt?: string }>(
+        "/api/contacts/test",
+        "POST",
+        { contactId },
+      );
+      setTestResults((prev) => ({ ...prev, [contactId]: res }));
+      if (res.channels) setChannels(res.channels);
+      setNextTestAtMs(res.nextAllowedAt ? new Date(res.nextAllowedAt).getTime() : Date.now() + 60_000);
+    } catch (e) {
+      setTestErr(e instanceof Error ? e.message : "Could not send test alert.");
+      if (e instanceof ApiError && e.status === 429) refresh();
+    } finally {
+      setTestBusyId(null);
+    }
+  }
   async function book(pay?: { paymentMethod: "UPI" | "CASH"; paymentTiming: "PREPAID" | "POSTPAID"; prepaidConfirmed?: boolean; upiRef?: string }) {
     setErr(""); setBusy(true);
     try {
       const r = await api("/api/rides", "POST", {
         pickup, drop, vehicleType: vehicle,
+        checkInMinutes: checkInMinutes ? Number(checkInMinutes) : null,
         ...(pay ?? { paymentMethod: payOption === "CASH_POSTPAID" ? "CASH" : "UPI", paymentTiming: payOption === "UPI_PREPAID" ? "PREPAID" : "POSTPAID" }),
       });
       router.push(`/ride/${r.id}`);
@@ -312,7 +373,7 @@ export default function Passenger() {
     catch (e) { setErr((e as Error).message); }
   }
 
-  const liveRide = rides.find((r) => ["REQUESTED", "ACCEPTED", "ARRIVED", "STARTED"].includes(r.status));
+  const liveRide = rides.find((r) => ["REQUESTED", "ACCEPTED", "ARRIVED", "STARTED", "COMPLETION_CHECK"].includes(r.status));
   const mapMarkers = [
     pickup && { pos: [pickup.lat, pickup.lng] as [number, number], color: "#0B7A75", label: "Pickup", ...(pickup.accuracy ? { accuracy: pickup.accuracy } : {}) },
     drop && { pos: [drop.lat, drop.lng] as [number, number], color: "#C8102E", label: "Drop" },
@@ -391,6 +452,18 @@ export default function Passenger() {
                   <span><strong>Cash — Pay after ride</strong><small>Pay driver in cash when trip ends</small></span>
                   <span>Cash</span>
                 </button>
+                <label htmlFor="checkin-pre">Check-in safety timer (optional)</label>
+                <select id="checkin-pre" value={checkInMinutes} onChange={(e) => setCheckInMinutes(e.target.value)}>
+                  <option value="">Off</option>
+                  <option value="10">Check in by +10 minutes</option>
+                  <option value="15">Check in by +15 minutes</option>
+                  <option value="30">Check in by +30 minutes</option>
+                  <option value="45">Check in by +45 minutes</option>
+                  <option value="60">Check in by +1 hour</option>
+                  <option value="120">Check in by +2 hours</option>
+                  <option value="180">Check in by +3 hours</option>
+                </select>
+                <small>If your trip has not finished by this time, Smart Ride checks that you are safe.</small>
                 {err && <p className="err" role="alert">{err}</p>}
                 {payOption === "UPI_PREPAID" ? (
                   <UpiPaymentBox
@@ -428,14 +501,62 @@ export default function Passenger() {
 
             <div className="card warn">
               <h2>Trusted contacts ({contacts.length}/5)</h2>
-              <p className="muted">They get your live trip link, SOS alerts, and can ask for police or an ambulance.</p>
-              <ul className="list">{contacts.map((c) => (
-                <li key={c.id} className="row split"><span>{c.name}<small>{c.phone}</small></span>
-                  <button className="btn secondary" disabled={!online} onClick={async () => { await api(`/api/contacts?id=${c.id}`, "DELETE"); refresh(); }}>Remove</button></li>
-              ))}</ul>
+              <p className="muted" style={{ marginBottom: ".4rem" }}>
+                Alerts are sent automatically <strong>by Smart Ride&apos;s server</strong> using the site&apos;s SMS and WhatsApp numbers (never from your personal WhatsApp or SIM). Ask each contact to save these numbers so alerts are recognised:
+              </p>
+              {channels && (
+                <div style={{ marginBottom: ".65rem", padding: ".55rem .65rem", background: "#F8FAFB", border: "1px solid var(--line)", borderRadius: 4, fontSize: ".88rem" }}>
+                  <div>
+                    <strong>Site SMS number:</strong>{" "}
+                    {channels.smsFrom ? <code>{channels.smsFrom}</code> : channels.smsViaMessagingService ? "Configured via Twilio Messaging Service" : "Not configured yet (site owner: DEPLOY.md Step 6)"}
+                  </div>
+                  <div>
+                    <strong>Site WhatsApp number:</strong>{" "}
+                    {channels.whatsappFrom ? <code>{channels.whatsappFrom}</code> : channels.whatsappConfigured ? "Configured via Meta WhatsApp Cloud API" : "Not configured yet (site owner: DEPLOY.md Step 6)"}
+                  </div>
+                  <small style={{ marginTop: ".3rem" }}>
+                    {channels.isSandboxWhatsapp || channels.whatsappJoinCode
+                      ? `Twilio WhatsApp Sandbox: each contact must first send "${channels.whatsappJoinCode ?? "join <sandbox-code>"}" to ${channels.whatsappFrom ?? "the site WhatsApp number"} before WhatsApp alerts arrive.`
+                      : "If using the Twilio WhatsApp Sandbox, each contact must first send the sandbox join code to the site WhatsApp number."}
+                  </small>
+                </div>
+              )}
+              {testErr && <p className="err" role="alert">{testErr}</p>}
+              <ul className="list">{contacts.map((c) => {
+                const t = testResults[c.id];
+                const testingThis = testBusyId === c.id;
+                return (
+                  <li key={c.id}>
+                    <div className="row split">
+                      <span>{c.name}<small>{c.phone}</small></span>
+                      <span className="row" style={{ gap: ".4rem" }}>
+                        <button
+                          type="button"
+                          className="btn secondary sm"
+                          disabled={!online || !!testBusyId || cooldownLeft > 0}
+                          onClick={() => sendTestAlert(c.id)}
+                        >
+                          {testingThis ? "Sending test..." : cooldownLeft > 0 ? `Wait ${cooldownLeft}s` : "Send test alert"}
+                        </button>
+                        <button className="btn secondary sm" disabled={!online} onClick={async () => { await api(`/api/contacts?id=${c.id}`, "DELETE"); refresh(); }}>Remove</button>
+                      </span>
+                    </div>
+                    {t && (
+                      <div style={{ marginTop: ".4rem", padding: ".45rem .55rem", background: "#F8FAFB", borderRadius: 4, fontSize: ".85rem" }}>
+                        <div className="row" style={{ gap: ".4rem", marginBottom: ".2rem" }}>
+                          <span className={`chip ${chipTone(t.sms.status)}`}>SMS: {channelLabel(t.sms.status)}</span>
+                          <span className={`chip ${chipTone(t.whatsapp.status)}`}>WhatsApp: {channelLabel(t.whatsapp.status)}</span>
+                        </div>
+                        <small>{t.sms.detail} · {t.whatsapp.detail}</small>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}</ul>
               <form onSubmit={addContact}>
                 <label htmlFor="cn">Name</label><input id="cn" value={cn} onChange={(e) => setCn(e.target.value)} required />
                 <label htmlFor="cp">Phone</label><input id="cp" inputMode="tel" placeholder="+919876543210" value={cp} onChange={(e) => setCp(e.target.value)} required />
+                <small style={{ marginTop: ".35rem" }}>Save the site SMS &amp; WhatsApp numbers above with your contact, then press Send test alert before riding.</small>
                 <button className="btn" style={{ marginTop: ".6rem" }} disabled={!online}>Add contact</button>
               </form>
             </div>

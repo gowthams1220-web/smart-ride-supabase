@@ -4,6 +4,7 @@ import { audit } from "./audit";
 import { LatLng, distToPolyline, haversine, polylineLength } from "./geo";
 import { getRoute } from "./routing";
 import { isNight } from "./fare";
+import { evaluateLongStopStep } from "./safetyChecks";
 
 const BUFFER_M = () => Number(process.env.DEVIATION_BUFFER_M || 200);
 const MIN_SECONDS = () => Number(process.env.DEVIATION_MIN_SECONDS || 45);
@@ -13,18 +14,19 @@ export const PROMPT_TIMEOUT_S = () => Number(process.env.DEVIATION_PROMPT_TIMEOU
 type Cand = { coords: LatLng[]; fetchedAt: number; plausible: boolean };
 type Ping = { lat: number; lng: number; accuracy?: number | null; speed?: number | null };
 
+const ACTIVE_SOS = ["ACTIVE", "ESCALATED_POLICE", "ESCALATED_AMBULANCE"];
+
 /**
- * Evaluate one vehicle ping. A deviation is only a potential risk:
- *  1. Inside the corridor of the planned route or any known alternative -> fine.
- *  2. Outside every corridor -> SUSPECTED. We ask the routing engine for a fresh route to the destination;
- *     if the vehicle keeps following a plausible new route it becomes a VALID alternative (no alert).
- *  3. Otherwise a score (distance off, duration, moving away, stopped, implausible reroute) decides.
- *  4. Above threshold -> PASSENGER_PROMPTED. tick() alerts contacts if the passenger does not answer.
+ * Evaluate one driver GPS ping for route deviation and prolonged stops:
+ *  1. Inside planned/alternative route corridor -> clear any pure route-deviation suspicion, then check long stop.
+ *  2. Outside every corridor -> SUSPECTED, check plausible alternative route, score deviation.
+ *  3. Either check crossing its threshold transitions to PASSENGER_PROMPTED with safetyReason (DEVIATION or LONG_STOP).
  */
 export async function evaluatePing(ride: Ride, p: Ping) {
-  if (ride.status !== "STARTED" || ride.sosState === "ACTIVE") return;
-  if (ride.snoozeUntil && ride.snoozeUntil > new Date()) return;
-  if (p.accuracy && p.accuracy > 100) return; // too imprecise to judge
+  if (ride.status !== "STARTED" || ACTIVE_SOS.includes(ride.sosState)) return;
+  const now = Date.now();
+  if (ride.snoozeUntil && ride.snoozeUntil.getTime() > now) return;
+  if (p.accuracy && p.accuracy > 100) return;
 
   const pos: LatLng = [p.lat, p.lng];
   const primary = ride.routeJson as unknown as LatLng[];
@@ -33,24 +35,98 @@ export async function evaluatePing(ride: Ride, p: Ping) {
 
   let minDist = Infinity;
   for (const r of [primary, ...alts]) minDist = Math.min(minDist, distToPolyline(pos, r).dist);
+  const onCorridor = minDist <= buffer;
 
-  if (minDist <= buffer) {
-    if (ride.deviationState === "SUSPECTED" || ride.deviationState === "PASSENGER_PROMPTED") {
-      await prisma.ride.update({ where: { id: ride.id }, data: { deviationState: "ON_ROUTE", devSince: null, devStartDestM: null, candidateJson: Prisma.DbNull, promptedAt: null, devScore: null } });
+  const stopStep = evaluateLongStopStep(
+    {
+      status: ride.status,
+      sosState: ride.sosState,
+      deviationState: ride.deviationState,
+      snoozeUntil: ride.snoozeUntil,
+      stopSince: ride.stopSince,
+      stopLat: ride.stopLat,
+      stopLng: ride.stopLng,
+    },
+    p,
+    { pickupLat: ride.pickupLat, pickupLng: ride.pickupLng, dropLat: ride.dropLat, dropLng: ride.dropLng, onCorridor },
+    now,
+  );
+
+  const stopData =
+    stopStep.action === "IGNORE"
+      ? {}
+      : { stopSince: stopStep.nextStopSince, stopLat: stopStep.nextStopLat, stopLng: stopStep.nextStopLng };
+
+  if (onCorridor) {
+    const clearDeviationPrompt =
+      ride.deviationState === "SUSPECTED" ||
+      (ride.deviationState === "PASSENGER_PROMPTED" && (ride.safetyReason ?? "DEVIATION") === "DEVIATION");
+
+    if (clearDeviationPrompt) {
+      await prisma.ride.update({
+        where: { id: ride.id },
+        data: {
+          deviationState: "ON_ROUTE",
+          safetyReason: null,
+          devSince: null,
+          devStartDestM: null,
+          candidateJson: Prisma.DbNull,
+          promptedAt: null,
+          devScore: null,
+          ...stopData,
+        },
+      });
       await audit(ride.id, "system", "DEVIATION_AUTO_CLEARED", { reason: "vehicle back inside route corridor" });
-    } else if (ride.devSince) {
-      await prisma.ride.update({ where: { id: ride.id }, data: { devSince: null } });
+      return;
+    }
+
+    if (stopStep.action === "PROMPT") {
+      await prisma.ride.update({
+        where: { id: ride.id },
+        data: {
+          ...stopData,
+          devSince: null,
+          deviationState: "PASSENGER_PROMPTED",
+          safetyReason: "LONG_STOP",
+          promptedAt: new Date(now),
+        },
+      });
+      await audit(ride.id, "system", "PASSENGER_PROMPTED_LONG_STOP", { stoppedS: Math.round(stopStep.stoppedS), onCorridor: true });
+      return;
+    }
+
+    if (ride.devSince || stopStep.action !== "IGNORE") {
+      await prisma.ride.update({
+        where: { id: ride.id },
+        data: { ...(ride.devSince ? { devSince: null } : {}), ...stopData },
+      });
     }
     return;
   }
-  if (ride.deviationState === "CONTACTS_ALERTED" || ride.deviationState === "PASSENGER_PROMPTED") return; // waiting on a human
 
-  const now = Date.now();
+  if (ride.deviationState === "CONTACTS_ALERTED" || ride.deviationState === "PASSENGER_PROMPTED") return;
+
   const dest: LatLng = [ride.dropLat, ride.dropLng];
   const destNow = haversine(pos, dest);
 
   if (!ride.devSince) {
-    await prisma.ride.update({ where: { id: ride.id }, data: { deviationState: "SUSPECTED", devSince: new Date(), devStartDestM: destNow } });
+    if (stopStep.action === "PROMPT") {
+      await prisma.ride.update({
+        where: { id: ride.id },
+        data: {
+          ...stopData,
+          deviationState: "PASSENGER_PROMPTED",
+          safetyReason: "LONG_STOP",
+          promptedAt: new Date(now),
+        },
+      });
+      await audit(ride.id, "system", "PASSENGER_PROMPTED_LONG_STOP", { stoppedS: Math.round(stopStep.stoppedS), onCorridor: false });
+      return;
+    }
+    await prisma.ride.update({
+      where: { id: ride.id },
+      data: { deviationState: "SUSPECTED", devSince: new Date(now), devStartDestM: destNow, ...stopData },
+    });
     await audit(ride.id, "system", "DEVIATION_SUSPECTED", { offCorridorM: Math.round(minDist) });
     return;
   }
@@ -59,12 +135,20 @@ export async function evaluatePing(ride: Ride, p: Ping) {
   const startDest = ride.devStartDestM ?? destNow;
   const movingAway = destNow > startDest + 100;
 
-  // Is the vehicle following a plausible fresh route? Then it is a valid alternative.
   let cand = ride.candidateJson as unknown as Cand | null;
   if (cand && cand.plausible && now - cand.fetchedAt >= 15_000 && distToPolyline(pos, cand.coords).dist <= buffer) {
     await prisma.ride.update({
       where: { id: ride.id },
-      data: { altRoutesJson: [...alts, cand.coords] as never, deviationState: "ON_ROUTE", devSince: null, devStartDestM: null, candidateJson: Prisma.DbNull, devScore: null },
+      data: {
+        altRoutesJson: [...alts, cand.coords] as never,
+        deviationState: "ON_ROUTE",
+        safetyReason: null,
+        devSince: null,
+        devStartDestM: null,
+        candidateJson: Prisma.DbNull,
+        devScore: null,
+        ...stopData,
+      },
     });
     await audit(ride.id, "system", "ALTERNATIVE_ROUTE_ACCEPTED", { durationOffPlannedS: Math.round(durS) });
     return;
@@ -85,14 +169,35 @@ export async function evaluatePing(ride: Ride, p: Ping) {
     (stopped && durS > 120 ? 10 : 0) +
     (cand && !cand.plausible ? 10 : 0);
   const threshold = isNight(new Date()) ? 50 : 60;
-  const trigger = durS >= MIN_SECONDS() && score >= threshold;
+  const triggerDeviation = durS >= MIN_SECONDS() && score >= threshold;
+  const triggerLongStop = !triggerDeviation && stopStep.action === "PROMPT";
 
   await prisma.ride.update({
     where: { id: ride.id },
     data: {
-      devScore: Math.round(score), candidateJson: (cand ?? undefined) as never,
-      ...(trigger ? { deviationState: "PASSENGER_PROMPTED", promptedAt: new Date() } : {}),
+      devScore: Math.round(score),
+      candidateJson: (cand ?? undefined) as never,
+      ...stopData,
+      ...(triggerDeviation
+        ? { deviationState: "PASSENGER_PROMPTED", safetyReason: "DEVIATION", promptedAt: new Date(now) }
+        : triggerLongStop
+          ? { deviationState: "PASSENGER_PROMPTED", safetyReason: "LONG_STOP", promptedAt: new Date(now) }
+          : {}),
     },
   });
-  if (trigger) await audit(ride.id, "system", "PASSENGER_PROMPTED", { score: Math.round(score), offCorridorM: Math.round(minDist), durationS: Math.round(durS), movingAway });
+
+  if (triggerDeviation) {
+    await audit(ride.id, "system", "PASSENGER_PROMPTED", {
+      safetyReason: "DEVIATION",
+      score: Math.round(score),
+      offCorridorM: Math.round(minDist),
+      durationS: Math.round(durS),
+      movingAway,
+    });
+  } else if (triggerLongStop) {
+    await audit(ride.id, "system", "PASSENGER_PROMPTED_LONG_STOP", {
+      stoppedS: Math.round(stopStep.stoppedS),
+      onCorridor: false,
+    });
+  }
 }
